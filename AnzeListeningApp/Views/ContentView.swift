@@ -9,24 +9,21 @@ struct ContentView: View {
     private var showMiniPlayer: Bool { app.currentTrackID != nil }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Palette.appBg.ignoresSafeArea()
-                tabContent
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 原生系统 TabView（与旧版一致的毛玻璃底栏 + 标准图标文字 + 选中染色）
+        TabView(selection: $app.selectedTab) {
+            tabRoot(HomeView())
+                .tag(AppState.Tab.home)
+                .tabItem { Label("首页", systemImage: "house.fill") }
 
-            if showMiniPlayer {
-                MiniPlayerBar(audio: app.audio)
-                    .environmentObject(app)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            tabRoot(ResourceView())
+                .tag(AppState.Tab.resource)
+                .tabItem { Label("资源", systemImage: "folder.fill") }
 
-            RootTabBar(selection: $app.selectedTab)
+            tabRoot(ProfileView())
+                .tag(AppState.Tab.settings)
+                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
         }
-        .background(Palette.appBg.ignoresSafeArea())
+        .tint(Palette.primary)
         .animation(.easeInOut(duration: 0.22), value: showMiniPlayer)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -56,74 +53,21 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.2), value: app.toastMessage)
     }
 
+    /// 迷你播放条用 safeAreaInset 挂在每个 Tab 内容的底部。
+    /// TabView 内容的安全区已经排除了 Tab 栏，所以这条永远落在 Tab 栏「上方」，
+    /// 既不会遮挡 Tab 栏，也不用魔法数字去抬高。
     @ViewBuilder
-    private var tabContent: some View {
-        switch app.selectedTab {
-        case .home: HomeView()
-        case .resource: ResourceView()
-        case .settings: ProfileView()
-        }
-    }
-}
-
-// MARK: - 自绘底部 Tab 栏
-//
-// 不用系统 TabView：系统 TabBar 高度不透明，悬浮的迷你播放条要么压住它、
-// 要么得靠魔法数字抬高。自绘后三者是 VStack 里的兄弟节点，永远不会互相遮挡。
-
-struct RootTabBar: View {
-    @Binding var selection: AppState.Tab
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    private struct Item: Identifiable {
-        let tab: AppState.Tab
-        let title: String
-        let symbol: String
-        var id: Int { tab.rawValue }
-    }
-
-    private var items: [Item] {
-        [
-            Item(tab: .home, title: "首页", symbol: "house.fill"),
-            Item(tab: .resource, title: "资源", symbol: "square.grid.2x2.fill"),
-            Item(tab: .settings, title: "我的", symbol: "person.crop.circle.fill")
-        ]
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(items) { item in
-                Button {
-                    if selection == item.tab { return }
-                    selection = item.tab
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 20, weight: selection == item.tab ? .semibold : .regular))
-                        FitText(text: item.title,
-                                font: .system(size: 10, weight: selection == item.tab ? .bold : .medium),
-                                color: selection == item.tab ? Palette.primary : Palette.textSub,
-                                lines: 1, alignment: .center)
-                    }
-                    .foregroundStyle(selection == item.tab ? Palette.primary : Palette.textSub)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .contentShape(Rectangle())
+    private func tabRoot<V: View>(_ content: V) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showMiniPlayer {
+                    MiniPlayerBar(audio: app.audio)
+                        .environmentObject(app)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.title)
             }
-        }
-        .padding(.top, 6)
-        .padding(.bottom, 2)
-        .frame(maxWidth: sizeClass == .regular ? 560 : .infinity)
-        .background(
-            Palette.surface
-                .ignoresSafeArea(edges: .bottom)
-                .overlay(alignment: .top) {
-                    Rectangle().fill(Palette.line).frame(height: 0.5)
-                }
-        )
     }
 }
 
