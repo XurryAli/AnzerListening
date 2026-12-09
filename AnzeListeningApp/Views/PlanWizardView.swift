@@ -38,7 +38,6 @@ struct PlanWizardView: View {
     private var isEditing: Bool { editingID != nil }
 
     var body: some View {
-        NavigationStack {
             VStack(spacing: 0) {
                 stepIndicator
                 ScrollView(.vertical, showsIndicators: false) {
@@ -57,11 +56,6 @@ struct PlanWizardView: View {
             .background(Palette.appBg.ignoresSafeArea())
             .navigationTitle(isEditing ? "编辑计划" : "创建计划")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
             .sheet(isPresented: $showTrackPicker) { trackPickerSheet }
             .onAppear {
                 if !loaded { loaded = true; loadExisting() }
@@ -77,7 +71,6 @@ struct PlanWizardView: View {
             } message: {
                 Text("计划已保存，今天的内容会自动出现在首页")
             }
-        }
     }
 
     // MARK: 步骤指示

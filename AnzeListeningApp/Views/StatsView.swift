@@ -50,7 +50,6 @@ struct StatsView: View {
     }
 
     var body: some View {
-        NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
                     statHero
@@ -66,14 +65,6 @@ struct StatsView: View {
             .background(Palette.appBg.ignoresSafeArea())
             .navigationTitle("成就")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
-                    }
-                }
-            }
-        }
     }
 
     private var statHero: some View {

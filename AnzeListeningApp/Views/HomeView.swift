@@ -21,6 +21,7 @@ struct HomeView: View {
     private var canCheckSelected: Bool { DateUtil.key(selectedDay) <= DateUtil.key(Date()) }
 
     var body: some View {
+        NavigationStack {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
@@ -36,10 +37,12 @@ struct HomeView: View {
             }
         }
         .background(Palette.appBg.ignoresSafeArea())
-        .sheet(isPresented: $showPlaylist) { PlaylistListView().environmentObject(app) }
-        .sheet(isPresented: $showPlans) { PlanView().environmentObject(app) }
-        .sheet(isPresented: $showStats) { StatsView().environmentObject(app) }
-        .sheet(isPresented: $showSettings) { SettingsView().environmentObject(app) }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(isPresented: $showPlaylist) { PlaylistListView().environmentObject(app) }
+        .navigationDestination(isPresented: $showPlans) { PlanView().environmentObject(app) }
+        .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }
+        .navigationDestination(isPresented: $showSettings) { SettingsView().environmentObject(app) }
+        }
     }
 
     // MARK: - 学习日历卡

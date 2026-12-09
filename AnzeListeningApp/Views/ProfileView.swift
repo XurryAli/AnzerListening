@@ -41,8 +41,8 @@ struct ProfileView: View {
             }
             .background(Palette.appBg.ignoresSafeArea())
             .navigationBarHidden(true)
-            .sheet(isPresented: $showStats) { StatsView().environmentObject(app) }
-            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(app) }
+            .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }
+            .navigationDestination(isPresented: $showSettings) { SettingsView().environmentObject(app) }
         }
     }
 

@@ -67,7 +67,7 @@ struct ResourceView: View {
             )
             .task { await load() }
             .sheet(isPresented: $showAuth) { authSheet }
-            .sheet(isPresented: $showDownloads) { DownloadListView().environmentObject(app) }
+            .navigationDestination(isPresented: $showDownloads) { DownloadListView().environmentObject(app) }
         }
     }
 
@@ -489,7 +489,6 @@ struct DownloadListView: View {
     private var selectedIDs: [UUID] { downloaded.filter { selection.contains($0.id) }.map { $0.id } }
 
     var body: some View {
-        NavigationStack {
             VStack(spacing: 0) {
                 if downloaded.isEmpty {
                     emptyState
@@ -515,15 +514,11 @@ struct DownloadListView: View {
                             editing = false
                         }
                         .disabled(selection.isEmpty)
-                    } else {
-                        Button("关闭") { dismiss() }
                     }
                 }
             }
             .sheet(isPresented: $showAddToPlaylist) { addToPlaylistSheet }
             .sheet(isPresented: $showAddToPlan) { addToPlanSheet }
-        }
-        .presentationDetents([.medium, .large])
     }
 
     private var emptyState: some View {

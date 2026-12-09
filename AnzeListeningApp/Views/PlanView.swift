@@ -12,7 +12,6 @@ struct PlanView: View {
     private var summaries: [PlanSummary] { app.planSummaries() }
 
     var body: some View {
-        NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
                     header
@@ -35,19 +34,10 @@ struct PlanView: View {
             .background(Palette.appBg.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
-                    }
-                }
-            }
-            .sheet(isPresented: $showPlanEditor) {
+            .navigationDestination(isPresented: $showPlanEditor) {
                 PlanWizardView(editingID: editingPlanID).environmentObject(app)
                     .onDisappear { editingPlanID = nil }
             }
-        }
-        .presentationDetents([.medium, .large])
     }
 
     private var header: some View {

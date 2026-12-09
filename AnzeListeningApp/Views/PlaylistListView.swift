@@ -36,7 +36,6 @@ struct PlaylistListView: View {
     }
 
     var body: some View {
-        NavigationStack {
             Group {
                 if playlists.isEmpty {
                     emptyState
@@ -47,18 +46,6 @@ struct PlaylistListView: View {
             .background(Palette.appBg.ignoresSafeArea())
             .navigationTitle("我的听单")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { showCreate = true } label: {
-                        Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
-                    }
-                }
-            }
             .sheet(isPresented: $showCreate) { createSheet }
             .sheet(isPresented: $showTrackPicker) { trackPickerSheet }
             .alert("重命名听单", isPresented: Binding(
@@ -75,8 +62,6 @@ struct PlaylistListView: View {
                     renamingPlaylist = nil
                 }
             }
-        }
-        .presentationDetents([.medium, .large])
         .onAppear { if selectedPlaylistID == nil { selectedPlaylistID = playlists.first?.id } }
     }
 

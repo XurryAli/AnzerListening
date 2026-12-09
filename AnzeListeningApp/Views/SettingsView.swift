@@ -16,7 +16,6 @@ struct SettingsView: View {
     private var settings: Settings? { settingsQuery.first }
 
     var body: some View {
-        NavigationStack {
             Group {
                 if gatePassed || !(settings?.parentalGateEnabled ?? true) {
                     settingsPanel
@@ -27,63 +26,82 @@ struct SettingsView: View {
             .background(Palette.appBg.ignoresSafeArea())
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
-                    }
-                }
-            }
-            .sheet(isPresented: $showPlanEdit) {
+            .navigationDestination(isPresented: $showPlanEdit) {
                 PlanEditView().environmentObject(app)
             }
-            .sheet(isPresented: $showDownloads) { downloadSheet }
-        }
+            .navigationDestination(isPresented: $showDownloads) { downloadSheet }
     }
 
     // MARK: 家长门
+
     private var gateView: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            ZStack {
-                RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Palette.primaryLight)
-                Image(systemName: "lock.fill").font(.system(size: 34)).foregroundStyle(Palette.primary)
-            }
-            .frame(width: 78, height: 78)
-            FitText(text: "家长专属区域", font: .system(size: 19, weight: .heavy))
-            FitText(text: "请家长回答下面的问题", font: .system(size: 13), color: Palette.textSub)
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 18) {
+                Spacer(minLength: 24)
 
-            HStack(spacing: 12) {
-                FitText(text: "7 + 8 = ?", font: .system(size: 24, weight: .heavy))
-                TextField("?", text: $answer)
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.center)
-                    .font(.system(size: 24, weight: .heavy))
-                    .frame(width: 100)
-                    .padding(10)
-                    .background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(gateError ? Color.red : Palette.line, lineWidth: 2))
-            }
-
-            Button {
-                if answer == (settings?.gateAnswer ?? "15") {
-                    gatePassed = true
-                } else {
-                    gateError = true
-                    answer = ""
+                ZStack {
+                    Circle().fill(Palette.primaryLight)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 34, weight: .semibold))
+                        .foregroundStyle(Palette.primary)
                 }
-            } label: {
-                FitText(text: "确认", font: .system(size: 15, weight: .bold), color: .white,
-                        alignment: .center)
-                    .frame(width: 180, height: 48)
-                    .background(Palette.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(width: 88, height: 88)
+
+                VStack(spacing: 6) {
+                    FitText(text: "家长专属区域", font: .system(size: 22, weight: .heavy), lines: 1)
+                    FitText(text: "回答下面的算术题即可进入设置", font: .system(size: 13),
+                            color: Palette.textSub, lines: 1)
+                }
+
+                // 题目 + 输入框做成一张卡，比原来散在页面上清楚
+                VStack(spacing: 14) {
+                    FitText(text: "7 + 8 = ?", font: .system(size: 30, weight: .heavy), lines: 1)
+
+                    TextField("答案", text: $answer)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.center)
+                        .font(.system(size: 24, weight: .bold))
+                        .frame(height: 54)
+                        .background(Palette.appBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(gateError ? Color.red : Palette.line, lineWidth: 1.5)
+                        )
+
+                    if gateError {
+                        FitText(text: "答案不对，再算一次", font: .system(size: 12),
+                                color: .red, lines: 1)
+                    }
+
+                    Button {
+                        if answer == (settings?.gateAnswer ?? "15") {
+                            gatePassed = true
+                        } else {
+                            gateError = true
+                            answer = ""
+                        }
+                    } label: {
+                        FitText(text: "确认", font: .system(size: 16, weight: .bold),
+                                color: .white, lines: 1, alignment: .center)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .background(Palette.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(20)
+                .background(Palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 3)
+
+                Spacer(minLength: 24)
             }
-            Spacer()
+            .padding(.horizontal, 24)
+            .frame(maxWidth: 460)
+            .frame(maxWidth: .infinity)
         }
-        .padding(24)
     }
 
     // MARK: 设置面板
@@ -229,15 +247,12 @@ struct SettingsView: View {
                     FitText(text: "首页学习日历的展示方式", font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
             }
-            Picker("", selection: Binding(
-                get: { settings?.calendarView ?? .week },
-                set: { settings?.calendarView = $0; try? context.save() }
-            )) {
-                ForEach(CalendarViewMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
+            SegmentedChips(items: CalendarViewMode.allCases,
+                           title: { $0.displayName },
+                           selection: Binding(
+                            get: { settings?.calendarView ?? .week },
+                            set: { settings?.calendarView = $0; try? context.save() }
+                           ))
         }
         .padding(14)
     }
@@ -251,15 +266,12 @@ struct SettingsView: View {
                     FitText(text: "首页今日任务里多个计划的排列顺序", font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
             }
-            Picker("", selection: Binding(
-                get: { settings?.todayPlanSort ?? .time },
-                set: { settings?.todayPlanSort = $0; try? context.save() }
-            )) {
-                ForEach(TodayPlanSort.allCases) { s in
-                    Text(s.displayName).tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
+            SegmentedChips(items: TodayPlanSort.allCases,
+                           title: { $0.displayName },
+                           selection: Binding(
+                            get: { settings?.todayPlanSort ?? .time },
+                            set: { settings?.todayPlanSort = $0; try? context.save() }
+                           ))
         }
         .padding(14)
     }
@@ -302,7 +314,6 @@ struct SettingsView: View {
     }
 
     private var downloadSheet: some View {
-        NavigationStack {
             List {
                 if downloadedTracks.isEmpty {
                     FitText(text: "还没有下载任何音频", font: .system(size: 13), color: Palette.textSub)
@@ -335,7 +346,6 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { showDownloads = false } }
             }
-        }
         .presentationDetents([.medium, .large])
     }
 

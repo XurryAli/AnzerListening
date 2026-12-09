@@ -302,3 +302,40 @@ struct SwipeBackEnabler: UIViewControllerRepresentable {
         }
     }
 }
+
+// MARK: - 高对比度分段选择器
+//
+// 不用系统 `Picker(.segmented)`：本 App 的配色下它选中态文字会跟底色糊成一片，
+// 家长反馈"看不清"。这里自己画，保证选中=白字珊瑚底、未选中=深字浅底。
+
+struct SegmentedChips<T: Hashable & Identifiable>: View {
+    let items: [T]
+    let title: (T) -> String
+    @Binding var selection: T
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(items) { item in
+                let on = (item == selection)
+                Button { selection = item } label: {
+                    FitText(text: title(item),
+                            font: .system(size: 13, weight: on ? .bold : .medium),
+                            color: on ? .white : Palette.text,
+                            lines: 1, alignment: .center)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(on ? Palette.primary : Palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(on ? Color.clear : Palette.line, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Palette.appBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
