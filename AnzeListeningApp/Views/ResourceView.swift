@@ -10,6 +10,10 @@ struct ResourceView: View {
     @State private var files: [NetdiskFile] = []
     @State private var isLoading = false
     @State private var showAuth = false
+    /// 授权失败原因。toast 只闪 2.5 秒，家长来不及看；
+    /// 授权失败必须常驻在弹窗里，否则只能看到一句笼统提示、无从排查。
+    @State private var authError = ""
+    @State private var isAuthorizing = false
     @State private var multiSelect = false
     @State private var selection: Set<String> = []
     @State private var showDownloads = false
@@ -96,7 +100,7 @@ struct ResourceView: View {
         .background(app.auth.isAuthorized ? Palette.skyLight : Palette.line)
         .foregroundStyle(app.auth.isAuthorized ? Color(hex: "2E6E9E") : Palette.textSub)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture { if !app.auth.isAuthorized { showAuth = true } }
+        .onTapGesture { if !app.auth.isAuthorized { authError = ""; showAuth = true } }
     }
 
     // MARK: - 多选操作入口（置于网盘提示下方）
@@ -443,8 +447,12 @@ struct ResourceView: View {
                     FitText(text: "可以关闭这个窗口，去挑选音频了",
                             font: .system(size: 13), color: Palette.textSub, alignment: .center)
                 } else if BaiduConfig.isConfigured {
-                    PrimaryButton(title: "连接百度网盘", symbol: "link") {
+                    PrimaryButton(title: isAuthorizing ? "正在授权…" : "连接百度网盘",
+                                  symbol: isAuthorizing ? "ellipsis" : "link") {
                         Task {
+                            authError = ""
+                            isAuthorizing = true
+                            defer { isAuthorizing = false }
                             do {
                                 let anchor: UIWindow = {
                                     for scene in UIApplication.shared.connectedScenes {
@@ -459,9 +467,30 @@ struct ResourceView: View {
                                 await load()
                             } catch {
                                 app.auth.refreshState()
-                                app.toast("授权失败：\(error.localizedDescription)")
+                                let reason = error.localizedDescription
+                                authError = reason
+                                app.toast("授权失败")
                             }
                         }
+                    }
+                    .disabled(isAuthorizing)
+
+                    if !authError.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                FitText(text: "授权没有成功", font: .system(size: 13, weight: .bold),
+                                        color: .red, lines: 1)
+                            }
+                            .foregroundStyle(.red)
+                            FitText(text: authError, font: .system(size: 12),
+                                    color: Palette.text, lines: 6)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color.red.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 } else {
                     FitText(text: "未配置百度网盘凭证",

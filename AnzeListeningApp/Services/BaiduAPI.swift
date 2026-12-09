@@ -175,16 +175,14 @@ final class BaiduAuth: NSObject, ObservableObject {
 
     /// 用 code 换 token；并负责过期前刷新。
     func exchangeCodeForToken(_ code: String) async throws {
-        let body = [
-            "grant_type=authorization_code",
-            "code=\(code.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? code)",
-            "client_id=\(BaiduConfig.appKey)",
-            "client_secret=\(BaiduConfig.secretKey)",
-            "redirect_uri=\(BaiduConfig.redirectURI.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? BaiduConfig.redirectURI)"
-        ].joined(separator: "&")
-
-        let token = try await postToken(body: body)
-        saveToken(token)
+        let token = try await postToken(params: [
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": BaiduConfig.appKey,
+            "client_secret": BaiduConfig.secretKey,
+            "redirect_uri": BaiduConfig.redirectURI
+        ])
+        try saveToken(token)
     }
 
     /// 确保 token 有效；过期则用 refresh_token 续期。
@@ -194,15 +192,14 @@ final class BaiduAuth: NSObject, ObservableObject {
             isAuthorized = false
             throw BaiduAuthError.tokenFailed("需要重新授权")
         }
-        let body = [
-            "grant_type=refresh_token",
-            "refresh_token=\(refresh.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? refresh)",
-            "client_id=\(BaiduConfig.appKey)",
-            "client_secret=\(BaiduConfig.secretKey)"
-        ].joined(separator: "&")
-        let token = try await postToken(body: body)
-        saveToken(token)
-        return token.access_token
+        let token = try await postToken(params: [
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": BaiduConfig.appKey,
+            "client_secret": BaiduConfig.secretKey
+        ])
+        try saveToken(token)
+        return token.access_token ?? ""
     }
 
     func disconnect() {
@@ -218,32 +215,112 @@ final class BaiduAuth: NSObject, ObservableObject {
         if isAuthorized != has { isAuthorized = has }
     }
 
-    private func postToken(body: String) async throws -> TokenResponse {
+    /// 表单编码：所有值都做百分号转义。
+    ///
+    /// 之前只转义了 code / redirect_uri，`client_secret` 是原样拼进 body 的 ——
+    /// 一旦 SecretKey 含 `+`、`/`、`=`、`&` 之一，body 就废了，百度的响应会是
+    /// 一个看不懂的 400。这里统一按 `application/x-www-form-urlencoded` 规范编码。
+    private static func formEncode(_ params: [String: String]) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return params
+            .sorted { $0.key < $1.key }
+            .map { key, value in
+                let k = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+                let v = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+                return "\(k)=\(v)"
+            }
+            .joined(separator: "&")
+    }
+
+    /// 请求 token 接口。
+    ///
+    /// 关键：**必须保留 HTTP 状态码和响应体**。之前这里直接 `guard statusCode == 200
+    /// else { throw "HTTP 错误" }`，把百度的真实原因（凭证错 / code 失效 / 回调地址不符）
+    /// 全丢了，家长只能看到一句"HTTP 错误"，无从排查。
+    private func postToken(params: [String: String]) async throws -> TokenResponse {
         var request = URLRequest(url: URL(string: "https://openapi.baidu.com/oauth/2.0/token")!)
         request.httpMethod = "POST"
+        request.timeoutInterval = 20
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data(body.utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw BaiduAuthError.tokenFailed("HTTP 错误")
-        }
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = Data(Self.formEncode(params).utf8)
+
+        let data: Data
+        let response: URLResponse
         do {
-            let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
-            if let err = decoded.error {
-                throw BaiduAuthError.tokenFailed(err)
-            }
-            return decoded
-        } catch let e as BaiduAuthError {
-            throw e
+            (data, response) = try await URLSession.shared.data(for: request)
         } catch {
-            throw BaiduAuthError.tokenFailed("解析失败：\(error.localizedDescription)")
+            throw BaiduAuthError.tokenFailed("网络请求失败：\(error.localizedDescription)")
+        }
+
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let raw = String(data: data, encoding: .utf8) ?? ""
+
+        // 无论状态码多少都先尝试解析：百度习惯用 200 + error 字段报错，
+        // 也常用 400/401 配合 error_description。
+        let decoded = try? JSONDecoder().decode(TokenResponse.self, from: data)
+        if let err = decoded?.error, !err.isEmpty {
+            let desc = decoded?.error_description ?? ""
+            logger.error("token 接口报错 status=\(status) error=\(err, privacy: .public) desc=\(desc, privacy: .public)")
+            throw BaiduAuthError.tokenFailed(Self.explain(error: err, description: desc, status: status))
+        }
+
+        guard status == 200 else {
+            logger.error("token 接口 HTTP \(status) body=\(raw.prefix(300), privacy: .public)")
+            // 响应体可能是整页 HTML，截断后再进提示，避免弹窗被撑爆
+            let brief = raw.isEmpty ? "" : String(raw.prefix(120))
+            throw BaiduAuthError.tokenFailed(Self.explain(error: "", description: brief, status: status))
+        }
+
+        guard let decoded, let access = decoded.access_token, !access.isEmpty else {
+            logger.error("token 响应缺少 access_token body=\(raw.prefix(300), privacy: .public)")
+            throw BaiduAuthError.tokenFailed("接口没有返回 access_token（HTTP \(status)）")
+        }
+        return decoded
+    }
+
+    /// 把百度的错误码/状态码翻译成家长能看懂、且知道下一步该做什么的话。
+    private static func explain(error: String, description: String, status: Int) -> String {
+        let detail = description.isEmpty ? "" : "（\(description)）"
+        switch error {
+        case "invalid_client", "unknown_client_id":
+            return "AppKey 或 SecretKey 不正确\(detail)。请确认 GitHub Secrets 里的 BAIDU_APP_KEY / BAIDU_SECRET_KEY 与百度开放平台一致"
+        case "invalid_grant":
+            return "授权码已失效或已被使用\(detail)。请重新点一次「连接百度网盘」"
+        case "invalid_request":
+            return "请求参数不完整\(detail)"
+        case "unauthorized_client":
+            return "这个应用没有该授权范围\(detail)。请检查百度开放平台里应用的权限设置"
+        case "expired_token", "invalid_token":
+            return "登录已过期\(detail)，请重新连接百度网盘"
+        case "redirect_uri_mismatch":
+            return "回调地址与百度开放平台登记的不一致\(detail)。请在应用详情→安全设置里登记 \(BaiduConfig.redirectURI)"
+        default:
+            if status == 401 || status == 403 {
+                return "凭证校验未通过（HTTP \(status)）\(detail)。请核对 GitHub Secrets 里的百度凭证"
+            }
+            if status >= 500 {
+                return "百度服务器开小差了（HTTP \(status)），请稍后重试"
+            }
+            if error.isEmpty {
+                return "HTTP \(status)\(detail)"
+            }
+            return "\(error)（HTTP \(status)）\(detail)"
         }
     }
 
-    private func saveToken(_ token: TokenResponse) {
-        Keychain.set(token.access_token, for: .accessToken)
-        Keychain.set(token.refresh_token, for: .refreshToken)
-        let expiry = Date().timeIntervalSince1970 + Double(token.expires_in)
+    private func saveToken(_ token: TokenResponse) throws {
+        guard let access = token.access_token, !access.isEmpty else {
+            throw BaiduAuthError.tokenFailed("接口没有返回 access_token")
+        }
+        Keychain.set(access, for: .accessToken)
+        // refresh_token 有时不返回（refresh 场景下百度可能只给新的 access_token），保留旧值
+        if let refresh = token.refresh_token, !refresh.isEmpty {
+            Keychain.set(refresh, for: .refreshToken)
+        }
+        let expiresIn = token.expires_in ?? 2592000   // 缺省按 30 天
+        let expiry = Date().timeIntervalSince1970 + Double(expiresIn)
         Keychain.set(String(expiry), for: .expiresAt)
     }
 }
@@ -262,10 +339,11 @@ extension BaiduAuth: ASWebAuthenticationPresentationContextProviding {
 }
 
 private struct TokenResponse: Decodable {
-    let access_token: String
-    let refresh_token: String
-    let expires_in: Int
+    let access_token: String?
+    let refresh_token: String?
+    let expires_in: Int?
     let error: String?
+    let error_description: String?
 }
 
 // MARK: - 本地回调监听（App 内起 HTTP 服务接 code）
