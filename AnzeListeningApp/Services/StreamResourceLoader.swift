@@ -53,10 +53,12 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
 
         // 透传 Range：AVPlayer 分段请求，必须支持 206 才能拖动与快速起播
         if let dataRequest = loadingRequest.dataRequest {
-            let offset = dataRequest.requestedOffset
-            let length = dataRequest.requestedLength
+            // requestedOffset 是 Int64，requestedLength 是 Int，必须先统一类型再相加
+            let start = dataRequest.requestedOffset
+            let length = Int64(dataRequest.requestedLength)
             if length > 0 {
-                request.setValue("bytes=\(offset)-\(offset + length - 1)", forHTTPHeaderField: "Range")
+                let end = start + length - 1
+                request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
             }
         }
 
@@ -109,8 +111,9 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
         return true
     }
 
+    // 注意：新版 SDK 方法名已从 didCancelLoadingRequest 改为 didCancel
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-                        didCancelLoadingRequest loadingRequest: AVAssetResourceLoadingRequest) {
+                        didCancel loadingRequest: AVAssetResourceLoadingRequest) {
         removeTask(for: loadingRequest, cancel: true)
     }
 
