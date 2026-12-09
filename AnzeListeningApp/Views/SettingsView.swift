@@ -4,6 +4,7 @@ import SwiftData
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
     @Query private var settingsQuery: [Settings]
     @Query private var tracks: [Track]
     @State private var gatePassed = false
@@ -15,20 +16,29 @@ struct SettingsView: View {
     private var settings: Settings? { settingsQuery.first }
 
     var body: some View {
-        Group {
-            if gatePassed || !(settings?.parentalGateEnabled ?? true) {
-                settingsPanel
-            } else {
-                gateView
+        NavigationStack {
+            Group {
+                if gatePassed || !(settings?.parentalGateEnabled ?? true) {
+                    settingsPanel
+                } else {
+                    gateView
+                }
             }
+            .background(Palette.appBg.ignoresSafeArea())
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
+                    }
+                }
+            }
+            .sheet(isPresented: $showPlanEdit) {
+                PlanEditView().environmentObject(app)
+            }
+            .sheet(isPresented: $showDownloads) { downloadSheet }
         }
-        .background(Palette.appBg.ignoresSafeArea())
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showPlanEdit) {
-            PlanEditView().environmentObject(app)
-        }
-        .sheet(isPresented: $showDownloads) { downloadSheet }
     }
 
     // MARK: 家长门
@@ -285,7 +295,11 @@ struct SettingsView: View {
         .padding(14)
     }
 
-    private var downloadedTracks: [Track] { tracks.filter { $0.isDownloaded } }
+    private var downloadedTracks: [Track] {
+        tracks.filter { track in
+            AudioCache.hasCached(fileName: track.localFileName)
+        }
+    }
 
     private var downloadSheet: some View {
         NavigationStack {

@@ -6,6 +6,8 @@ import SwiftData
 struct ProfileView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showStats = false
+    @State private var showSettings = false
 
     private var isPad: Bool { sizeClass == .regular }
     private var streak: Int { app.listeningStreak }
@@ -15,18 +17,14 @@ struct ProfileView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 14) {
                     header
-                    NavigationLink {
-                        StatsView().environmentObject(app)
-                    } label: {
+                    Button { showStats = true } label: {
                         entryCard(symbol: "chart.bar.fill",
                                   title: "成就",
                                   detail: "熏听时长 · 连续天数 · 最爱音频")
                     }
                     .buttonStyle(.plain)
 
-                    NavigationLink {
-                        SettingsView().environmentObject(app)
-                    } label: {
+                    Button { showSettings = true } label: {
                         entryCard(symbol: "shield.lefthalf.filled",
                                   title: "设置",
                                   detail: "家长控制 · 日历视图 · 下载管理")
@@ -43,7 +41,8 @@ struct ProfileView: View {
             }
             .background(Palette.appBg.ignoresSafeArea())
             .navigationBarHidden(true)
-            .enableSwipeBack()
+            .sheet(isPresented: $showStats) { StatsView().environmentObject(app) }
+            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(app) }
         }
     }
 

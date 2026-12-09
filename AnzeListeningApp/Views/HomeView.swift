@@ -9,6 +9,8 @@ struct HomeView: View {
     @Query private var plans: [Plan]
     @State private var month = Date()
     @State private var selectedDay = DateUtil.startOfDay(Date())
+    @State private var showPlaylists = false
+    @State private var showPlans = false
 
     private var isPad: Bool { sizeClass == .regular }
     private var settings: Settings? { settingsQuery.first }
@@ -40,7 +42,8 @@ struct HomeView: View {
             }
             .background(Palette.appBg.ignoresSafeArea())
             .navigationBarHidden(true)
-            .enableSwipeBack()
+            .sheet(isPresented: $showPlaylists) { PlaylistListView().environmentObject(app) }
+            .sheet(isPresented: $showPlans) { PlanView().environmentObject(app) }
         }
     }
 
@@ -177,9 +180,7 @@ struct HomeView: View {
 
     private var libraryEntry: some View {
         HStack(spacing: 0) {
-            NavigationLink {
-                PlaylistListView().environmentObject(app)
-            } label: {
+            Button { showPlaylists = true } label: {
                 entryCell(symbol: "music.note.list", title: "我的听单",
                           detail: playlists.isEmpty ? "未创建" : "\(playlists.count) 个")
             }
@@ -187,9 +188,7 @@ struct HomeView: View {
 
             Rectangle().fill(Palette.line).frame(width: 0.5, height: 34)
 
-            NavigationLink {
-                PlanView().environmentObject(app)
-            } label: {
+            Button { showPlans = true } label: {
                 entryCell(symbol: "calendar", title: "我的计划",
                           detail: plans.isEmpty ? "未创建" : "\(plans.count) 个")
             }
@@ -281,9 +280,7 @@ struct HomeView: View {
                     font: .system(size: 14, weight: .bold), lines: 1, alignment: .center)
             FitText(text: "创建计划，或把音频加入听单后直接播放",
                     font: .system(size: 11), color: Palette.textSub, lines: 2, alignment: .center)
-            NavigationLink {
-                PlanView().environmentObject(app)
-            } label: {
+            Button { showPlans = true } label: {
                 FitText(text: "去创建计划", font: .system(size: 12, weight: .bold),
                         color: .white, lines: 1)
                     .padding(.horizontal, 16).padding(.vertical, 8)

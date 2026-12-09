@@ -4,23 +4,23 @@ import UIKit
 // MARK: - 色板（与 UI 设计方案一一对应）
 
 enum Palette {
-    static let appBg        = Color(hex: "FAF8F5")  // 暖白底（比纯白柔和，不刺眼）
+    static let appBg        = Color(hex: "FFFBF5")  // 暖奶油底
     static let surface      = Color.white
-    static let primary      = Color(hex: "FF6B4A")  // 珊瑚橙 · 唯一强调色
-    static let primaryDark  = Color(hex: "E4543A")
-    static let primaryLight = Color(hex: "FFF0EC")
-    static let mint         = Color(hex: "2FA36B")  // 完成 / 已下载
-    static let mintDark     = Color(hex: "1E7F52")
-    static let mintLight    = Color(hex: "EAF5EF")
-    static let sky          = Color(hex: "4A7DFF")  // 次级信息
-    static let skyLight     = Color(hex: "EEF3FF")
-    static let sun          = Color(hex: "E9A23B")  // 提醒
-    static let sunLight     = Color(hex: "FDF4E5")
-    static let purple       = Color(hex: "6B7280")  // 已收敛为中性灰，避免配色杂乱
-    static let purpleLight  = Color(hex: "F1F2F5")
-    static let text         = Color(hex: "1F2937")
-    static let textSub      = Color(hex: "8A94A6")
-    static let line         = Color(hex: "E9EBF0")
+    static let primary      = Color(hex: "FF6B4A")  // 珊瑚橙 · 主操作
+    static let primaryDark  = Color(hex: "E85436")
+    static let primaryLight = Color(hex: "FFE8E1")
+    static let mint         = Color(hex: "3EC9B8")  // 薄荷绿 · 复习/完成
+    static let mintDark     = Color(hex: "0F8C7D")
+    static let mintLight    = Color(hex: "E2F8F4")
+    static let sky          = Color(hex: "5AA9E6")  // 天空蓝 · 资源
+    static let skyLight     = Color(hex: "E5F2FD")
+    static let sun          = Color(hex: "FFC93C")  // 阳光黄 · 进度
+    static let sunLight     = Color(hex: "FFF4D6")
+    static let purple       = Color(hex: "A78BFA")  // 薰衣草紫 · 统计/家长
+    static let purpleLight  = Color(hex: "F0EBFF")
+    static let text         = Color(hex: "2C3E50")
+    static let textSub      = Color(hex: "7A8899")
+    static let line         = Color(hex: "F0E6D8")
 }
 
 // MARK: - 尺寸常量

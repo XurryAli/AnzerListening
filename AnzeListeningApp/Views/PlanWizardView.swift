@@ -28,6 +28,13 @@ struct PlanWizardView: View {
     @State private var saved = false
     @State private var loaded = false
 
+    /// 只有已下载的音频才能进计划
+    private var downloadedTracks: [Track] {
+        allTracks.filter { track in
+            AudioCache.hasCached(fileName: track.localFileName)
+        }
+    }
+
     private var isEditing: Bool { editingID != nil }
 
     var body: some View {
@@ -454,12 +461,12 @@ struct PlanWizardView: View {
     private var trackPickerSheet: some View {
         NavigationStack {
             List {
-                if allTracks.isEmpty {
-                    FitText(text: "资源库还没有音频，先去资源页导入吧",
+                if downloadedTracks.isEmpty {
+                    FitText(text: "还没有已下载的音频，先去资源页下载吧",
                             font: .system(size: 13), color: Palette.textSub, lines: 2)
                         .frame(maxWidth: .infinity, minHeight: 100)
                 } else {
-                    ForEach(allTracks) { track in
+                    ForEach(downloadedTracks) { track in
                         Button { toggleChosen(track.id) } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {

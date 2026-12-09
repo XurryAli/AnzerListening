@@ -5,28 +5,16 @@ struct ResourceView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.modelContext) private var context
     @Query private var tracks: [Track]
-    @Query private var playlists: [Playlist]
-    @Query private var plans: [Plan]
 
     @State private var path: [String] = []
     @State private var files: [NetdiskFile] = []
     @State private var isLoading = false
-    @State private var downloadingID: String?
     @State private var showAuth = false
     @State private var multiSelect = false
     @State private var selection: Set<String> = []
-
-    // 加入听单 / 计划
-    @State private var showAddToPlaylist = false
-    @State private var showAddToPlan = false
-    @State private var targetPlaylistID: UUID?
-    @State private var targetPlanID: UUID?
-    @State private var newTargetName = ""
-    @State private var showNewTarget = false
-    @State private var pendingTargetKind: TargetKind = .playlist
     @State private var showDownloads = false
-
-    enum TargetKind { case playlist, plan }
+    /// 正在下载的网盘文件 id → 进度
+    @State private var downloading: [String: Double] = [:]
 
     private var currentPath: String {
         BaiduConfig.rootPath + (path.isEmpty ? "" : "/" + path.joined(separator: "/"))
@@ -78,9 +66,6 @@ struct ResourceView: View {
             )
             .task { await load() }
             .sheet(isPresented: $showAuth) { authSheet }
-            .sheet(isPresented: $showAddToPlaylist) { addToPlaylistSheet }
-            .sheet(isPresented: $showAddToPlan) { addToPlanSheet }
-            .sheet(isPresented: $showNewTarget) { newTargetSheet }
             .sheet(isPresented: $showDownloads) { DownloadListView().environmentObject(app) }
         }
     }
@@ -103,23 +88,23 @@ struct ResourceView: View {
     }
 
     // MARK: - 多选操作入口（置于网盘提示下方）
+    // 资源页只负责「下载」；加入听单 / 计划统一在「已下载」页里做，
+    // 这样能保证进入听单和计划的音频一定是本地可播的。
     private var batchActions: some View {
         VStack(spacing: 8) {
             FitText(text: "已选 \(selection.count) 首", font: .system(size: 12, weight: .bold), color: Palette.textSub)
             HStack(spacing: 8) {
-                batchButton(title: "加入听单", symbol: "music.note.list", color: Palette.sky) {
-                    guard !selectedFiles.isEmpty else { app.toast("请先长按选择音频"); return }
-                    showAddToPlaylist = true
-                }
-                batchButton(title: "加入计划", symbol: "calendar.badge.plus", color: Palette.purple) {
-                    guard !selectedFiles.isEmpty else { app.toast("请先长按选择音频"); return }
-                    showAddToPlan = true
-                }
-                batchButton(title: "下载", symbol: "arrow.down.circle", color: Palette.mint) {
+                batchButton(title: "下载所选", symbol: "arrow.down.circle", color: Palette.mint) {
                     guard !selectedFiles.isEmpty else { app.toast("请先长按选择音频"); return }
                     Task { await download(selectedFiles) }
                 }
+                batchButton(title: "全选本页", symbol: "checkmark.circle", color: Palette.sky) {
+                    if selection.count == audioFiles.count { selection.removeAll() }
+                    else { selection = Set(audioFiles.map { $0.id }) }
+                }
             }
+            FitText(text: "下载完成后，到「已下载」里加入听单或计划",
+                    font: .system(size: 10), color: Palette.textSub, lines: 1)
         }
         .padding(12)
         .background(Palette.surface)
@@ -259,11 +244,12 @@ struct ResourceView: View {
 
     private func audioRow(_ file: NetdiskFile) -> some View {
         let local = tracks.first(where: { $0.remotePath == file.path })
-        let downloaded = local?.isDownloaded ?? false
+        let downloaded = local.map { app.isPlayable($0.id) } ?? false
         let inPlaylist = local.map { app.isTrackInAnyPlaylist($0.id) } ?? false
         let inPlan = local.map { app.isTrackInAnyPlan($0.id) } ?? false
         let previewing = app.preview.playingID == file.id && app.preview.isPlaying
         let preparingPreview = app.preview.preparingID == file.id
+        let progress = downloading[file.id]
         return HStack(spacing: 10) {
             // 播放 / 暂停（独立预览）
             Button {
@@ -291,6 +277,9 @@ struct ResourceView: View {
                     if preparingPreview {
                         FitText(text: "下载中 \(Int(app.preview.progress * 100))%",
                                 font: .system(size: 11, weight: .semibold), color: Palette.primary, lines: 1)
+                    } else if let progress {
+                        FitText(text: "下载中 \(Int(progress * 100))%",
+                                font: .system(size: 11, weight: .semibold), color: Palette.primary, lines: 1)
                     } else {
                         FitText(text: formatSize(file.size), font: .system(size: 11), color: Palette.textSub, lines: 1)
                     }
@@ -311,8 +300,25 @@ struct ResourceView: View {
             }
             Spacer(minLength: 4)
 
-            if downloadingID == file.id {
-                ProgressView().frame(width: 26, height: 26)
+            // 单曲下载按钮：资源页的主操作
+            if progress != nil {
+                ProgressView().frame(width: 34, height: 34)
+            } else if downloaded {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(Palette.mint)
+                    .frame(width: 34, height: 34)
+            } else {
+                Button {
+                    Task { await download([file]) }
+                } label: {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Palette.sky)
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("下载")
             }
         }
         .padding(11)
@@ -332,129 +338,6 @@ struct ResourceView: View {
                 .foregroundStyle(Palette.mintDark)
         }
         .frame(width: 42, height: 42).fixedSize()
-    }
-
-    // MARK: - 加入听单
-    private var addToPlaylistSheet: some View {
-        NavigationStack {
-            List {
-                ForEach(playlists) { pl in
-                    Button {
-                        addSelectedToPlaylist(pl)
-                    } label: {
-                        HStack {
-                            Image(systemName: "music.note.list").foregroundStyle(Palette.sky)
-                            FitText(text: pl.name, font: .system(size: 14, weight: .semibold))
-                            Spacer()
-                            FitText(text: "\(pl.trackIDs.count) 首", font: .system(size: 11), color: Palette.textSub)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    pendingTargetKind = .playlist
-                    newTargetName = ""
-                    showNewTarget = true
-                } label: {
-                    HStack {
-                        Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
-                        FitText(text: "新建听单", font: .system(size: 14, weight: .bold), color: Palette.primary)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            .navigationTitle("加入听单")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { showAddToPlaylist = false } }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-
-    private var addToPlanSheet: some View {
-        NavigationStack {
-            List {
-                ForEach(plans) { plan in
-                    Button {
-                        addSelectedToPlan(plan)
-                    } label: {
-                        HStack {
-                            Image(systemName: plan.mode == .ebbinghaus ? "brain.head.profile" : "leaf.fill")
-                                .foregroundStyle(Palette.purple)
-                            FitText(text: plan.name, font: .system(size: 14, weight: .semibold))
-                            Spacer()
-                            FitText(text: "\(plan.trackIDs.count) 首", font: .system(size: 11), color: Palette.textSub)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    pendingTargetKind = .plan
-                    newTargetName = ""
-                    showNewTarget = true
-                } label: {
-                    HStack {
-                        Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
-                        FitText(text: "新建计划", font: .system(size: 14, weight: .bold), color: Palette.primary)
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            .navigationTitle("加入计划")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { showAddToPlan = false } }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-
-    private var newTargetSheet: some View {
-        VStack(spacing: 18) {
-            FitText(text: pendingTargetKind == .playlist ? "新建听单" : "新建计划",
-                    font: .system(size: 20, weight: .heavy))
-            TextField(pendingTargetKind == .playlist ? "听单名称" : "计划名称", text: $newTargetName)
-                .textFieldStyle(.roundedBorder)
-            HStack(spacing: 12) {
-                Button("取消") { showNewTarget = false }.foregroundStyle(Palette.textSub)
-                PrimaryButton(title: "创建并加入") {
-                    let name = newTargetName.trimmingCharacters(in: .whitespaces)
-                    let ids = selectedFiles.map { app.track(for: $0).id }
-                    if pendingTargetKind == .playlist {
-                        let pl = app.createPlaylist(name: name.isEmpty ? "我的听单" : name)
-                        app.addToPlaylist(pl, trackIDs: ids)
-                    } else {
-                        let plan = Plan(name: name.isEmpty ? "我的熏听计划" : name)
-                        context.insert(plan)
-                        try? context.save()
-                        app.addToPlan(plan, trackIDs: ids)
-                    }
-                    finishSelection()
-                    showNewTarget = false
-                }
-            }
-            Spacer()
-        }
-        .padding(24)
-        .presentationDetents([.medium])
-    }
-
-    private func addSelectedToPlaylist(_ pl: Playlist) {
-        app.addToPlaylist(pl, trackIDs: selectedFiles.map { app.track(for: $0).id })
-        finishSelection()
-    }
-
-    private func addSelectedToPlan(_ plan: Plan) {
-        app.addToPlan(plan, trackIDs: selectedFiles.map { app.track(for: $0).id })
-        finishSelection()
-    }
-
-    private func finishSelection() {
-        selection.removeAll()
-        multiSelect = false
-        showAddToPlaylist = false
-        showAddToPlan = false
     }
 
     // MARK: - 操作
@@ -497,20 +380,34 @@ struct ResourceView: View {
         }
     }
 
+    /// 下载到本地。逐首下载并显示真实进度；失败的会明确告诉家长原因，
+    /// 而不是像以前一样不管成功失败都弹「下载完成」。
     private func download(_ items: [NetdiskFile]) async {
         guard !items.isEmpty else { return }
+        var success = 0
+        var failure = ""
         for file in items {
-            downloadingID = file.id
+            downloading[file.id] = 0
             do {
-                _ = try await app.localFileURL(forFile: file)
+                _ = try await app.localFileURL(forFile: file) { value in
+                    downloading[file.id] = value
+                }
+                success += 1
             } catch {
-                app.toast("下载失败：\(AppState.friendlyMessage(error))")
+                let message = AppState.friendlyMessage(error)
+                if failure.isEmpty { failure = "「\(file.name)」\(message)" }
             }
+            downloading[file.id] = nil
         }
-        downloadingID = nil
         selection.removeAll()
         multiSelect = false
-        app.toast("下载完成")
+        if success > 0 && failure.isEmpty {
+            app.toast("已下载 \(success) 首，去「已下载」里加入听单或计划")
+        } else if success > 0 {
+            app.toast("下载 \(success) 首成功；\(failure)")
+        } else {
+            app.toast("下载失败：\(failure)")
+        }
     }
 
     private func formatSize(_ bytes: Int64) -> String {
@@ -560,56 +457,44 @@ struct ResourceView: View {
     }
 }
 
-// MARK: - 已下载页（支持多选删除）
+
+// MARK: - 已下载页
+//
+// 这里是「加入听单 / 加入计划」的唯一入口：只有落到本地的音频才允许加入，
+// 这样听单和计划里的每一首都能保证秒开、可离线，不会出现点了没反应。
 
 struct DownloadListView: View {
     @EnvironmentObject var app: AppState
-    @Query private var tracks: [Track]
+    @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Query private var tracks: [Track]
+    @Query private var playlists: [Playlist]
+    @Query private var plans: [Plan]
+
     @State private var selection: Set<UUID> = []
     @State private var editing = false
+    @State private var showAddToPlaylist = false
+    @State private var showAddToPlan = false
 
-    private var downloaded: [Track] { tracks.filter { $0.isDownloaded } }
+    private var downloaded: [Track] {
+        tracks.filter { track in
+            AudioCache.hasCached(fileName: track.localFileName)
+        }
+    }
+
+    private var selectedIDs: [UUID] { downloaded.filter { selection.contains($0.id) }.map { $0.id } }
 
     var body: some View {
         NavigationStack {
-            List {
+            VStack(spacing: 0) {
                 if downloaded.isEmpty {
-                    FitText(text: "还没有下载任何音频", font: .system(size: 13), color: Palette.textSub)
-                        .frame(maxWidth: .infinity, minHeight: 100)
+                    emptyState
                 } else {
-                    ForEach(downloaded) { track in
-                        HStack(spacing: 10) {
-                            if editing {
-                                Image(systemName: selection.contains(track.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selection.contains(track.id) ? Palette.primary : Palette.textSub)
-                                    .onTapGesture {
-                                        if selection.contains(track.id) { selection.remove(track.id) }
-                                        else { selection.insert(track.id) }
-                                    }
-                            }
-                            Image(systemName: "music.note").foregroundStyle(Palette.mintDark)
-                            VStack(alignment: .leading, spacing: 2) {
-                                FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
-                                FitText(text: String(format: "%.1f MB",
-                                        Double(NetdiskService.fileSizeOnDisk(fileName: track.localFileName ?? "")) / 1024 / 1024),
-                                        font: .system(size: 11), color: Palette.textSub)
-                            }
-                            Spacer(minLength: 4)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if editing {
-                                if selection.contains(track.id) { selection.remove(track.id) }
-                                else { selection.insert(track.id) }
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        for i in offsets where i < downloaded.count { app.deleteDownload(downloaded[i]) }
-                    }
+                    actionBar
+                    list
                 }
             }
+            .background(Palette.appBg.ignoresSafeArea())
             .navigationTitle("已下载")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -618,7 +503,7 @@ struct DownloadListView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if editing {
-                        Button("删除(\(selection.count))") {
+                        Button("删除(\(selection.count))", role: .destructive) {
                             for track in downloaded where selection.contains(track.id) {
                                 app.deleteDownload(track)
                             }
@@ -627,11 +512,218 @@ struct DownloadListView: View {
                         }
                         .disabled(selection.isEmpty)
                     } else {
-                        Button("完成") { dismiss() }
+                        Button("关闭") { dismiss() }
                     }
                 }
             }
+            .sheet(isPresented: $showAddToPlaylist) { addToPlaylistSheet }
+            .sheet(isPresented: $showAddToPlan) { addToPlanSheet }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            BareIcon(symbol: "arrow.down.circle", size: 40, color: Palette.sky)
+            FitText(text: "还没有下载任何音频", font: .system(size: 16, weight: .heavy), lines: 1, alignment: .center)
+            FitText(text: "在资源页点音频右侧的下载按钮，下完后回到这里加入听单或计划",
+                    font: .system(size: 12), color: Palette.textSub, lines: 3, alignment: .center)
+            Spacer()
+        }
+        .padding(28)
+    }
+
+    /// 操作入口：加入听单 / 加入计划（未多选时作用于全部）
+    private var actionBar: some View {
+        VStack(spacing: 8) {
+            FitText(text: editing ? "已选 \(selection.count) 首" : "共 \(downloaded.count) 首 · 长按可多选",
+                    font: .system(size: 12, weight: .bold), color: Palette.textSub, lines: 1)
+            HStack(spacing: 8) {
+                actionButton(title: "加入听单", symbol: "music.note.list", color: Palette.sky) {
+                    guard ensureSelection() else { return }
+                    showAddToPlaylist = true
+                }
+                actionButton(title: "加入计划", symbol: "calendar.badge.plus", color: Palette.purple) {
+                    guard ensureSelection() else { return }
+                    showAddToPlan = true
+                }
+            }
+        }
+        .padding(12)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+    }
+
+    private func actionButton(title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 14, weight: .bold))
+                FitText(text: title, font: .system(size: 13, weight: .semibold), lines: 1)
+            }
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(color.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 没多选时默认全选，省得家长先点「多选」
+    private func ensureSelection() -> Bool {
+        if editing && selection.isEmpty {
+            app.toast("请先勾选要加入的音频")
+            return false
+        }
+        if !editing { selection = Set(downloaded.map { $0.id }) }
+        return true
+    }
+
+    private var list: some View {
+        List {
+            ForEach(downloaded) { track in
+                let chosen = selection.contains(track.id)
+                HStack(spacing: 10) {
+                    if editing {
+                        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 20))
+                            .foregroundStyle(chosen ? Palette.primary : Palette.textSub)
+                    }
+                    Image(systemName: "music.note").foregroundStyle(Palette.mintDark)
+                    VStack(alignment: .leading, spacing: 2) {
+                        FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
+                        HStack(spacing: 5) {
+                            FitText(text: String(format: "%.1f MB",
+                                    Double(NetdiskService.fileSizeOnDisk(fileName: track.localFileName ?? "")) / 1024 / 1024),
+                                    font: .system(size: 11), color: Palette.textSub, lines: 1)
+                            if app.isTrackInAnyPlaylist(track.id) { tag("已在听单", Palette.sky, Palette.skyLight) }
+                            if app.isTrackInAnyPlan(track.id) { tag("已在计划", Palette.purple, Palette.purpleLight) }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if !editing {
+                        Button {
+                            Task { await app.play(trackID: track.id, queue: downloaded.map { $0.id }, queueName: "已下载") }
+                        } label: {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(Palette.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("播放")
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard editing else { return }
+                    if chosen { selection.remove(track.id) } else { selection.insert(track.id) }
+                }
+                .onLongPressGesture(minimumDuration: 0.35) {
+                    editing = true
+                    selection.insert(track.id)
+                }
+            }
+            .onDelete { offsets in
+                for i in offsets where i < downloaded.count { app.deleteDownload(downloaded[i]) }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func tag(_ text: String, _ color: Color, _ background: Color) -> some View {
+        FitText(text: text, font: .system(size: 9, weight: .bold), color: color, lines: 1)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(background).clipShape(Capsule())
+    }
+
+    // MARK: - 加入听单
+    private var addToPlaylistSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(playlists) { pl in
+                    Button {
+                        app.addToPlaylist(pl, trackIDs: selectedIDs)
+                        finish()
+                    } label: {
+                        HStack {
+                            Image(systemName: "music.note.list").foregroundStyle(Palette.sky)
+                            FitText(text: pl.name, font: .system(size: 14, weight: .semibold))
+                            Spacer()
+                            FitText(text: "\(pl.trackIDs.count) 首", font: .system(size: 11), color: Palette.textSub)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    let pl = app.createPlaylist(name: "我的听单")
+                    app.addToPlaylist(pl, trackIDs: selectedIDs)
+                    finish()
+                } label: {
+                    HStack {
+                        Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
+                        FitText(text: "新建听单并加入", font: .system(size: 14, weight: .bold), color: Palette.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle("加入听单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { showAddToPlaylist = false } }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    // MARK: - 加入计划
+    private var addToPlanSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(plans) { plan in
+                    Button {
+                        app.addToPlan(plan, trackIDs: selectedIDs)
+                        finish()
+                    } label: {
+                        HStack {
+                            Image(systemName: plan.mode == .ebbinghaus ? "brain.head.profile" : "leaf.fill")
+                                .foregroundStyle(Palette.purple)
+                            FitText(text: plan.name, font: .system(size: 14, weight: .semibold))
+                            Spacer()
+                            FitText(text: "\(plan.trackIDs.count) 首", font: .system(size: 11), color: Palette.textSub)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    let plan = Plan(name: "我的熏听计划")
+                    context.insert(plan)
+                    try? context.save()
+                    app.addToPlan(plan, trackIDs: selectedIDs)
+                    finish()
+                } label: {
+                    HStack {
+                        Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
+                        FitText(text: "新建计划并加入", font: .system(size: 14, weight: .bold), color: Palette.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle("加入计划")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { showAddToPlan = false } }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func finish() {
+        selection.removeAll()
+        editing = false
+        showAddToPlaylist = false
+        showAddToPlan = false
     }
 }

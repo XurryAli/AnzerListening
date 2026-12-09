@@ -15,6 +15,13 @@ struct PlaylistListView: View {
     @State private var showCreate = false
     @State private var renamingPlaylist: Playlist?
 
+    /// 只有已下载的音频才能进听单
+    private var downloadedTracks: [Track] {
+        allTracks.filter { track in
+            AudioCache.hasCached(fileName: track.localFileName)
+        }
+    }
+
     /// 听单是以 sheet 形式弹出的；先收起 sheet 再进全屏播放页，避免弹窗冲突
     private func playAfterDismiss(_ action: @escaping () async -> Void) {
         dismiss()
@@ -29,40 +36,47 @@ struct PlaylistListView: View {
     }
 
     var body: some View {
-        Group {
-            if playlists.isEmpty {
-                emptyState
-            } else {
-                playlistContent
+        NavigationStack {
+            Group {
+                if playlists.isEmpty {
+                    emptyState
+                } else {
+                    playlistContent
+                }
             }
-        }
-        .background(Palette.appBg.ignoresSafeArea())
-        .navigationTitle("我的听单")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showCreate = true } label: {
-                    Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
+            .background(Palette.appBg.ignoresSafeArea())
+            .navigationTitle("我的听单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showCreate = true } label: {
+                        Image(systemName: "plus.circle.fill").foregroundStyle(Palette.primary)
+                    }
+                }
+            }
+            .sheet(isPresented: $showCreate) { createSheet }
+            .sheet(isPresented: $showTrackPicker) { trackPickerSheet }
+            .alert("重命名听单", isPresented: Binding(
+                get: { renamingPlaylist != nil },
+                set: { if !$0 { renamingPlaylist = nil } }
+            )) {
+                TextField("名称", text: $newPlaylistName)
+                Button("取消", role: .cancel) { renamingPlaylist = nil }
+                Button("保存") {
+                    if let pl = renamingPlaylist {
+                        let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
+                        if !name.isEmpty { app.renamePlaylist(pl, name: name) }
+                    }
+                    renamingPlaylist = nil
                 }
             }
         }
-        .sheet(isPresented: $showCreate) { createSheet }
-        .sheet(isPresented: $showTrackPicker) { trackPickerSheet }
-        .alert("重命名听单", isPresented: Binding(
-            get: { renamingPlaylist != nil },
-            set: { if !$0 { renamingPlaylist = nil } }
-        )) {
-            TextField("名称", text: $newPlaylistName)
-            Button("取消", role: .cancel) { renamingPlaylist = nil }
-            Button("保存") {
-                if let pl = renamingPlaylist {
-                    let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty { app.renamePlaylist(pl, name: name) }
-                }
-                renamingPlaylist = nil
-            }
-        }
-        .enableSwipeBack()
+        .presentationDetents([.medium, .large])
         .onAppear { if selectedPlaylistID == nil { selectedPlaylistID = playlists.first?.id } }
     }
 
@@ -221,16 +235,16 @@ struct PlaylistListView: View {
         renamingPlaylist = playlist
     }
 
-    // MARK: 选音频
+    // MARK: 选音频（只能选已下载的）
     private var trackPickerSheet: some View {
         NavigationStack {
             List {
-                if allTracks.isEmpty {
-                    FitText(text: "资源库还没有音频，先去资源页导入吧",
+                if downloadedTracks.isEmpty {
+                    FitText(text: "还没有已下载的音频，先去资源页下载吧",
                             font: .system(size: 13), color: Palette.textSub)
                         .frame(maxWidth: .infinity, minHeight: 100)
                 } else {
-                    ForEach(allTracks) { track in
+                    ForEach(downloadedTracks) { track in
                         Button {
                             if let pl = selectedPlaylist {
                                 if pl.trackIDs.contains(track.id) {

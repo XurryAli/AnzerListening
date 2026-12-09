@@ -21,6 +21,11 @@ final class AudioCache: ObservableObject {
 
     private let logger = Logger(subsystem: "com.anze.listening", category: "cache")
 
+    /// 同一个 key 的并发下载合并成一次。
+    /// 之前没有这层：试听和「下载」按钮可能同时触发同一首音频，
+    /// 两个下载器写同一个目标文件，结果互相覆盖出半个文件——缓存"完成"了却播不了。
+    private var inFlight: [String: Task<URL, Error>] = [:]
+
     // MARK: - 目录
 
     /// Documents/Audio（与「已下载」页共用，卸载重装前一直有效）
@@ -46,15 +51,61 @@ final class AudioCache: ObservableObject {
     }
 
     /// 已存在的本地文件（fileName 形如 "Audio/xxx.mp3" 或 "xxx.mp3"）
+    /// 只有**真的是音频**才算命中：之前只判断大小 > 1KB，
+    /// 网盘返回的报错 HTML / JSON 也会被当成有效缓存，于是"缓存完成却播不了"。
     nonisolated func cachedURL(fileName: String) -> URL? {
+        AudioCache.cachedFileURL(fileName: fileName)
+    }
+
+    /// 静态版本：视图层不方便碰 MainActor 的 `shared`，直接用这个。
+    nonisolated static func cachedFileURL(fileName: String) -> URL? {
         let name = (fileName as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
-        let url = Self.directory.appendingPathComponent(name)
+        let url = directory.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        guard size > 1024 else { return nil }   // 太小说明是失败产生的残片
+        guard size > 2048 else {
+            // 太小说明是失败产生的残片，直接清掉
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        guard looksLikeAudio(url) else {
+            // 下到的可能是网盘的错误页 / JSON，留在缓存里只会一直播不了
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
         return url
+    }
+
+    /// 视图层用：这份音频是否已在本地且可播放
+    nonisolated static func hasCached(fileName: String?) -> Bool {
+        guard let fileName, !fileName.isEmpty else { return false }
+        return cachedFileURL(fileName: fileName) != nil
+    }
+
+    /// 读文件头判断是不是真音频。
+    /// 覆盖 mp3(ID3/帧同步)、m4a/aac(ftyp)、wav(RIFF)、flac(fLaC)、ogg(OggS)。
+    nonisolated static func looksLikeAudio(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 12), head.count >= 4 else { return false }
+        let bytes = [UInt8](head)
+
+        // ID3v2 标签：mp3 最常见
+        if bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 { return true }
+        // MPEG 帧同步：0xFF 后跟 0xE0 以上
+        if bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 { return true }
+        // ISO BMFF（m4a / aac / m4b）：第 4~7 字节是 "ftyp"
+        if bytes.count >= 8,
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 { return true }
+        // RIFF....WAVE
+        if bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46 { return true }
+        // fLaC
+        if bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 { return true }
+        // OggS
+        if bytes[0] == 0x4F, bytes[1] == 0x67, bytes[2] == 0x67, bytes[3] == 0x53 { return true }
+        return false
     }
 
     nonisolated func remove(fileName: String) {
@@ -83,6 +134,28 @@ final class AudioCache: ObservableObject {
     ) async throws -> URL {
         if let cached = cachedURL(fileName: fileName) { return cached }
 
+        // 同一个文件已经在下载：直接等它，不要再开一个下载器抢写同一个文件。
+        // 按 fileName 去重（而不是 key），否则「试听」和「下载」用不同 key
+        // 仍会并发写同一个目标文件，缓存"完成"了却播不了。
+        if let running = inFlight[fileName] {
+            return try await running.value
+        }
+
+        let task = Task<URL, Error> { @MainActor in
+            try await self.performDownload(key: key, fileName: fileName,
+                                           remoteURL: remoteURL, onProgress: onProgress)
+        }
+        inFlight[fileName] = task
+        defer { inFlight[fileName] = nil }
+        return try await task.value
+    }
+
+    private func performDownload(
+        key: String,
+        fileName: String,
+        remoteURL: @escaping @MainActor () async throws -> URL,
+        onProgress: ((Double) -> Void)?
+    ) async throws -> URL {
         try ensureDirectory()
         progress[key] = 0
         downloading.insert(key)
@@ -97,33 +170,37 @@ final class AudioCache: ObservableObject {
 
         logger.info("开始下载：\(fileName, privacy: .public)")
 
-        // 百度 CDN 对 header 敏感：先用官方 UA，被拒就换浏览器 UA 再试一次
-        do {
-            try await runDownload(remote: remote, dest: dest, key: key,
-                                  headers: ["User-Agent": "pan.baidu.com",
-                                            "Referer": "https://pan.baidu.com/"],
-                                  onProgress: onProgress)
-        } catch {
-            if let cacheError = error as? AudioCacheError, case .http = cacheError {
-                logger.info("首次下载失败，换浏览器 UA 重试")
+        var lastError: Error = AudioCacheError.invalidFile
+        // 百度 CDN 对 header 敏感：官方 UA → 浏览器 UA，各试一次
+        for headers in [AudioCache.panHeaders, AudioCache.browserHeaders] {
+            do {
                 try await runDownload(remote: remote, dest: dest, key: key,
-                                      headers: ["User-Agent": AudioCache.browserUA,
-                                                "Referer": "https://pan.baidu.com/"],
-                                      onProgress: onProgress)
-            } else {
-                throw error
+                                      headers: headers, onProgress: onProgress)
+                if let url = cachedURL(fileName: fileName) {
+                    logger.info("下载完成：\(fileName, privacy: .public)")
+                    return url
+                }
+                // 下完了却不是音频：大概是网盘返回了错误页，换 header 再试
+                lastError = AudioCacheError.notAudio
+                try? FileManager.default.removeItem(at: dest)
+            } catch {
+                lastError = error
+                try? FileManager.default.removeItem(at: dest)
+                logger.error("下载失败：\(error.localizedDescription, privacy: .public)")
             }
         }
-
-        keepers.removeAll { !$0.isRunning }
-        guard let url = cachedURL(fileName: fileName) else {
-            throw AudioCacheError.invalidFile
-        }
-        logger.info("下载完成：\(fileName, privacy: .public)")
-        return url
+        throw lastError
     }
 
-    private static let browserUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    static let panHeaders: [String: String] = [
+        "User-Agent": "pan.baidu.com",
+        "Referer": "https://pan.baidu.com/"
+    ]
+
+    static let browserHeaders: [String: String] = [
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Referer": "https://pan.baidu.com/"
+    ]
 
     private func runDownload(
         remote: URL,
@@ -151,6 +228,7 @@ final class AudioCache: ObservableObject {
             // 保持引用到下载结束（否则会被提前释放）
             self.keepers.append(downloader)
         }
+        keepers.removeAll { !$0.isRunning }
     }
 
     /// 正在下载的 downloader 强引用池
@@ -159,20 +237,30 @@ final class AudioCache: ObservableObject {
 
 enum AudioCacheError: LocalizedError {
     case invalidFile
+    case notAudio
     case http(Int)
     case cancelled
 
     var errorDescription: String? {
         switch self {
         case .invalidFile: return "音频文件不完整，请重试"
-        case .http(let code): return code == 403 ? "没有权限访问这个音频（403），请重新连接百度网盘" : "服务器返回 \(code)"
+        case .notAudio: return "下载到的不是音频，链接可能已过期，请重新连接百度网盘后再试"
+        case .http(let code):
+            if code == 403 { return "没有权限访问这个音频（403），请重新连接百度网盘" }
+            if code == 401 { return "网盘登录已过期，请重新连接百度网盘" }
+            return "服务器返回 \(code)"
         case .cancelled: return "已取消下载"
         }
     }
 }
 
-/// 单文件下载器：URLSessionDataDelegate 逐块写盘，可以拿到真实进度。
-final class FileDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// 单文件下载器：URLSessionDownloadDelegate。
+///
+/// 用系统的 download task 而不是自己拼 data task：系统负责落盘、重定向与断点，
+/// 之前手写 data task 在跨域 302 时会丢 header，表现就是"一直下载超时"。
+/// 另外在 `willPerformHTTPRedirection` 里把鉴权 header 重新注入到跳转后的请求上，
+/// 这是百度 CDN 能真正下到文件的关键。
+final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let remote: URL
     private let destination: URL
     private let headers: [String: String]
@@ -180,13 +268,9 @@ final class FileDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private let completion: (Result<Void, Error>) -> Void
 
     private var session: URLSession!
-    private var task: URLSessionDataTask?
-    private var handle: FileHandle?
-    private var expected: Int64 = 0
-    private var received: Int64 = 0
+    private var task: URLSessionDownloadTask?
     private var finished = false
-    /// 先写临时文件，成功后再改名，避免并发/中断留下半个文件
-    private lazy var tempURL = destination.appendingPathExtension("part-\(UUID().uuidString)")
+    private var statusCode = 0
 
     var isRunning: Bool { !finished }
 
@@ -201,17 +285,20 @@ final class FileDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         self.onProgress = onProgress
         self.completion = completion
         super.init()
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 600
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 3600
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 
     func start() {
         var request = URLRequest(url: remote)
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        request.timeoutInterval = 30
-        let task = session.dataTask(with: request)
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let task = session.downloadTask(with: request)
         self.task = task
         task.resume()
     }
@@ -221,48 +308,62 @@ final class FileDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         finish(.failure(AudioCacheError.cancelled))
     }
 
-    // MARK: - URLSessionDataDelegate
+    // MARK: - URLSessionDownloadDelegate
 
     func urlSession(_ session: URLSession,
-                    dataTask: URLSessionDataTask,
-                    didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        if let http = response as? HTTPURLResponse {
+                    downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard !finished, totalBytesExpectedToWrite > 0 else { return }
+        let value = min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        onProgress(value)
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        // 系统临时文件在回调结束就会被删，必须立刻搬走
+        if let http = downloadTask.response as? HTTPURLResponse {
+            statusCode = http.statusCode
             guard (200...299).contains(http.statusCode) else {
-                completionHandler(.cancel)
                 finish(.failure(AudioCacheError.http(http.statusCode)))
                 return
             }
-            expected = http.expectedContentLength
-            if let range = http.allHeaderFields["Content-Range"] as? String,
-               let total = range.split(separator: "/").last, let value = Int64(total) {
-                expected = value
-            }
         }
-        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-        handle = try? FileHandle(forWritingTo: tempURL)
-        completionHandler(.allow)
+        try? FileManager.default.removeItem(at: destination)
+        do {
+            try FileManager.default.moveItem(at: location, to: destination)
+        } catch {
+            finish(.failure(AudioCacheError.invalidFile))
+            return
+        }
+        onProgress(1.0)
+        finish(.success(()))
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !finished else { return }
-        try? handle?.write(data)
-        received += Int64(data.count)
-        if expected > 0 {
-            let value = min(1.0, Double(received) / Double(expected))
-            onProgress(value)
-        }
+    /// 关键：302 跳转到 CDN 后，把鉴权 header 重新贴上，否则 CDN 直接拒绝。
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        var redirected = request
+        for (key, value) in headers { redirected.setValue(value, forHTTPHeaderField: key) }
+        redirected.timeoutInterval = 60
+        completionHandler(redirected)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !finished else { return }
         if let error {
             finish(.failure(error))
-        } else if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+        } else if statusCode == 0,
+                  let http = task.response as? HTTPURLResponse,
+                  !(200...299).contains(http.statusCode) {
             finish(.failure(AudioCacheError.http(http.statusCode)))
-        } else if received <= 1024 {
-            finish(.failure(AudioCacheError.invalidFile))
         } else {
-            onProgress(1.0)
+            // didFinishDownloadingTo 已经处理过；这里兜底
             finish(.success(()))
         }
     }
@@ -270,23 +371,6 @@ final class FileDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private func finish(_ result: Result<Void, Error>) {
         guard !finished else { return }
         finished = true
-        try? handle?.close()
-        handle = nil
-        switch result {
-        case .success:
-            // 写完整了才落成正式文件名
-            try? FileManager.default.removeItem(at: destination)
-            do {
-                try FileManager.default.moveItem(at: tempURL, to: destination)
-            } catch {
-                try? FileManager.default.removeItem(at: tempURL)
-                session.invalidateAndCancel()
-                completion(.failure(AudioCacheError.invalidFile))
-                return
-            }
-        case .failure:
-            try? FileManager.default.removeItem(at: tempURL)
-        }
         session.invalidateAndCancel()
         completion(result)
     }

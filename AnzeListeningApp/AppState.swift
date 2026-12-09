@@ -115,6 +115,8 @@ final class AppState: ObservableObject {
     private var pendingSeconds: [UUID: TimeInterval] = [:]
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
+    /// 本地文件损坏后只自动重下一次，避免死循环
+    private var didAutoRetry = false
 
     /// 本地音频缓存（下载 + 已下载管理）
     let cache = AudioCache.shared
@@ -148,20 +150,30 @@ final class AppState: ObservableObject {
         // 播放器报错：提示 + 把可疑的本地文件清掉，下次重试会重新下载
         audio.onPlaybackError = { [weak self] message in
             Task { @MainActor in
-                self?.toast("播放失败：\(message)")
-                self?.invalidateCurrentCache()
+                guard let self else { return }
+                self.toast("播放失败：\(message)")
+                // 本地文件坏了：删掉并自动重新下载一次，只重试一次避免死循环
+                if self.invalidateCurrentCache(), !self.didAutoRetry {
+                    self.didAutoRetry = true
+                    if let id = self.currentTrackID {
+                        await self.play(trackID: id, queue: self.playQueue,
+                                        queueName: self.playQueueName, openPlayer: false)
+                    }
+                }
             }
         }
     }
 
-    /// 本地文件损坏时清掉缓存，避免一直重试同一个坏文件
-    private func invalidateCurrentCache() {
+    /// 本地文件损坏时清掉缓存，避免一直重试同一个坏文件。返回是否真的删掉了。
+    @discardableResult
+    private func invalidateCurrentCache() -> Bool {
         guard let id = currentTrackID,
               let track = self.track(byID: id),
-              let name = track.localFileName else { return }
+              let name = track.localFileName else { return false }
         cache.remove(fileName: name)
         track.localFileName = nil
         try? context?.save()
+        return true
     }
 
     // MARK: - 基础查询
@@ -221,6 +233,20 @@ final class AppState: ObservableObject {
 
     // MARK: - 听单（多个，与计划独立）
 
+    /// 音频是否已下载到本地（可播放）。听单/计划只收已下载的音频。
+    func isPlayable(_ trackID: UUID) -> Bool {
+        guard let track = track(byID: trackID), let name = track.localFileName else { return false }
+        return cache.cachedURL(fileName: name) != nil
+    }
+
+    /// 已下载列表（听单/计划的选曲来源）
+    func downloadedTracks() -> [Track] {
+        allTracks().filter { track in
+            guard let name = track.localFileName else { return false }
+            return cache.cachedURL(fileName: name) != nil
+        }
+    }
+
     func allPlaylists() -> [Playlist] {
         guard let context else { return [] }
         return (try? context.fetch(FetchDescriptor<Playlist>(sortBy: [SortDescriptor(\Playlist.createdAt, order: .forward)]))) ?? []
@@ -252,8 +278,14 @@ final class AppState: ObservableObject {
     }
 
     func addToPlaylist(_ playlist: Playlist, trackIDs: [UUID]) {
+        // 规则：只有已下载到本地的音频才能进听单
+        let playable = trackIDs.filter { isPlayable($0) }
+        guard !playable.isEmpty else {
+            toast("只能加入已下载的音频，请先在资源页下载")
+            return
+        }
         var added = 0
-        for id in trackIDs where !playlist.trackIDs.contains(id) {
+        for id in playable where !playlist.trackIDs.contains(id) {
             playlist.trackIDs.append(id)
             added += 1
         }
@@ -314,7 +346,7 @@ final class AppState: ObservableObject {
     private func planSummary(_ plan: Plan) -> PlanSummary {
         let trackSnaps = plan.trackIDs.map {
             PlanTrackSnapshot(id: $0, title: title(of: $0), duration: duration(of: $0),
-                              isDownloaded: track(byID: $0)?.localFileName != nil)
+                              isDownloaded: isPlayable($0))
         }
         return PlanSummary(
             id: plan.id,
@@ -782,6 +814,12 @@ final class AppState: ObservableObject {
 
     func addToPlan(_ plan: Plan, trackIDs: [UUID]) {
         guard let context else { return }
+        // 规则：只有已下载到本地的音频才能进计划
+        let trackIDs = trackIDs.filter { isPlayable($0) }
+        guard !trackIDs.isEmpty else {
+            toast("只能加入已下载的音频，请先在资源页下载")
+            return
+        }
         if plan.mode == .ebbinghaus {
             // 重新生成整份排期，保证新加的音频按「每天新学 N 首」继续往后排
             let pid = plan.id
@@ -942,6 +980,7 @@ final class AppState: ObservableObject {
         if let oldID = currentTrackID, oldID != trackID {
             flushPlayEvent(trackID: oldID, completed: false)
         }
+        if currentTrackID != trackID { didAutoRetry = false }
 
         let title = track.title
 

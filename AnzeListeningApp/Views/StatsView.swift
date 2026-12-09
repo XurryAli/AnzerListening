@@ -3,6 +3,7 @@ import SwiftData
 
 struct StatsView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) private var dismiss
     @Query private var events: [PlayEvent]
     @Query private var tracks: [Track]
 
@@ -49,21 +50,30 @@ struct StatsView: View {
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: Metrics.gap) {
-                statHero
-                chartCard
-                badgeRow
-                trackStatsCard
+        NavigationStack {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: Metrics.gap) {
+                    statHero
+                    chartCard
+                    badgeRow
+                    trackStatsCard
+                }
+                .padding(20)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 24)
             }
-            .padding(20)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, 24)
+            .background(Palette.appBg.ignoresSafeArea())
+            .navigationTitle("成就")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
+                    }
+                }
+            }
         }
-        .background(Palette.appBg.ignoresSafeArea())
-        .navigationTitle("成就")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var statHero: some View {

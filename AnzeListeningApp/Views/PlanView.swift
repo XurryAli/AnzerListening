@@ -3,6 +3,7 @@ import SwiftData
 
 struct PlanView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) private var dismiss
     // 仅用于数据变化时触发重绘；渲染一律走 app.planSummaries() 的纯值快照
     @Query private var plans: [Plan]
     @State private var showPlanEditor = false
@@ -11,33 +12,42 @@ struct PlanView: View {
     private var summaries: [PlanSummary] { app.planSummaries() }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: Metrics.gap) {
-                header
-                if summaries.isEmpty {
-                    emptyState
-                } else {
-                    ForEach(summaries) { summary in
-                        PlanCardView(summary: summary) {
-                            editingPlanID = summary.id
-                            showPlanEditor = true
+        NavigationStack {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: Metrics.gap) {
+                    header
+                    if summaries.isEmpty {
+                        emptyState
+                    } else {
+                        ForEach(summaries) { summary in
+                            PlanCardView(summary: summary) {
+                                editingPlanID = summary.id
+                                showPlanEditor = true
+                            }
                         }
                     }
                 }
+                .padding(16)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 20)
             }
-            .padding(16)
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, 20)
+            .background(Palette.appBg.ignoresSafeArea())
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").foregroundStyle(Palette.textSub)
+                    }
+                }
+            }
+            .sheet(isPresented: $showPlanEditor) {
+                PlanWizardView(editingID: editingPlanID).environmentObject(app)
+                    .onDisappear { editingPlanID = nil }
+            }
         }
-        .background(Palette.appBg.ignoresSafeArea())
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .enableSwipeBack()
-        .sheet(isPresented: $showPlanEditor) {
-            PlanWizardView(editingID: editingPlanID).environmentObject(app)
-                .onDisappear { editingPlanID = nil }
-        }
+        .presentationDetents([.medium, .large])
     }
 
     private var header: some View {

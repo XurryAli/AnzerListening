@@ -160,14 +160,14 @@ final class AudioEngine: ObservableObject {
         player.play()
         updateNowPlaying()
 
-        // 本地文件一般 0.2 秒内就绪；8 秒还没就绪基本是文件损坏
+        // 本地文件一般 0.2 秒内就绪；15 秒还没就绪基本是文件损坏
         loadGuard?.cancel()
         loadGuard = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard let self, self.isLoading else { return }
             self.isLoading = false
             self.status = .stopped
-            self.errorMessage = "音频加载超时，文件可能已损坏"
+            self.errorMessage = "这个音频文件打不开，已自动删除并重新下载"
             self.onPlaybackError?(self.errorMessage)
         }
     }

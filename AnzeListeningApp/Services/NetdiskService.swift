@@ -158,7 +158,8 @@ final class NetdiskService: ObservableObject {
         return files
     }
 
-    /// 拿下载链接。注意：返回的是跳转链接，不是直链；播放前需实测 AVPlayer 能否拉流。
+    /// 拿下载链接。注意：返回的是跳转链接，不是直链。
+    /// 弱网下会重试两次，避免偶发的接口超时导致整首歌下不下来。
     func downloadLink(fsID: String) async throws -> URL {
         guard let token = try? await auth.ensureValidToken() else { throw NetdiskError.authRequired }
         var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
@@ -169,23 +170,34 @@ final class NetdiskService: ObservableObject {
             URLQueryItem(name: "dlink", value: "1")
         ]
         guard let url = comps.url else { throw NetdiskError.invalidURL }
-        var request = URLRequest(url: url)
-        request.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
-        request.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 15
-        let (data, _) = try await session.data(for: request)
-        let decoded = try JSONDecoder().decode(MetaResponse.self, from: data)
-        guard decoded.errno == 0, let link = decoded.list?.first?.dlink, !link.isEmpty else {
-            throw NetdiskError.emptyDownloadLink
+
+        var lastError: Error = NetdiskError.emptyDownloadLink
+        for attempt in 0..<3 {
+            var request = URLRequest(url: url)
+            request.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+            request.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
+            request.timeoutInterval = 30
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            do {
+                let (data, _) = try await session.data(for: request)
+                let decoded = try JSONDecoder().decode(MetaResponse.self, from: data)
+                guard decoded.errno == 0, let link = decoded.list?.first?.dlink, !link.isEmpty else {
+                    throw NetdiskError.emptyDownloadLink
+                }
+                // dlink 需要拼接 access_token；302 跳转与 header 注入由 FileDownloader 负责
+                let sep = link.contains("?") ? "&" : "?"
+                guard let dlinkURL = URL(string: link + sep + "access_token=" + token) else {
+                    throw NetdiskError.invalidURL
+                }
+                return dlinkURL
+            } catch {
+                lastError = error
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                }
+            }
         }
-        // dlink 需要拼接 access_token。真正的 302 跟随与 header 注入交给
-        // StreamResourceLoader（AVAssetResourceLoaderDelegate）在处理播放请求时完成，
-        // 这里不再用 HEAD 预解析——百度 CDN 对 HEAD 常返回错误，反而会破坏直链。
-        let sep = link.contains("?") ? "&" : "?"
-        guard let dlinkURL = URL(string: link + sep + "access_token=" + token) else {
-            throw NetdiskError.invalidURL
-        }
-        return dlinkURL
+        throw lastError
     }
 
     /// 百度 dlink 是 302 跳转链接。用 URLSession 跟随跳转拿到最终 CDN 地址，
