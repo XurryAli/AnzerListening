@@ -59,6 +59,12 @@ struct PlanWizardView: View {
             .onAppear {
                 if !loaded { loaded = true; loadExisting() }
             }
+            .onChange(of: totalDays) { _, _ in
+                if mode == .manual { dayAssignments = distributed() }
+            }
+            .onChange(of: chosen) { _, _ in
+                if mode == .manual { dayAssignments = distributed() }
+            }
             .alert("已完成", isPresented: $saved) {
                 Button("好") { dismiss() }
             } message: {
