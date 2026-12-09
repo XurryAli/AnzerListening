@@ -1,6 +1,14 @@
 import Foundation
 import OSLog
 
+/// 下载完成后的本地音频。
+/// `fileName` 是**真实落盘名**：如果下到的是 m4a 而请求的是 mp3，
+/// 这里会给出 `xxx.m4a`，调用方必须把它存进 `Track.localFileName`。
+struct CachedAudio {
+    let url: URL
+    let fileName: String
+}
+
 /// 音频本地缓存。
 ///
 /// 为什么不用 AVPlayer 直接播网盘链接：
@@ -29,7 +37,7 @@ final class AudioCache: ObservableObject {
     private let logger = Logger(subsystem: "com.anze.listening", category: "cache")
 
     /// 同一个文件名的并发下载合并成一次。
-    private var inFlight: [String: Task<URL, Error>] = [:]
+    private var inFlight: [String: Task<CachedAudio, Error>] = [:]
     /// 进度观察者：后加入的调用方也能收到同一个下载的进度
     private var observers: [String: [UUID: (Double) -> Void]] = [:]
 
@@ -65,16 +73,35 @@ final class AudioCache: ObservableObject {
         AudioCache.cachedFileURL(fileName: fileName)
     }
 
-    nonisolated static func cachedFileURL(fileName: String) -> URL? {
+    /// 同名文件可能的落盘名。
+    /// 下载时会按真实容器把后缀写成 mp3/m4a/flac…，所以查找要愿意换后缀试，
+    /// 否则「明明下过，界面却说没下载」。
+    nonisolated static func candidateNames(for fileName: String) -> [String] {
         let name = (fileName as NSString).lastPathComponent
-        guard !name.isEmpty else { return nil }
-        let url = directory.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        guard size > 2048 else { return nil }
-        guard looksLikeAudio(url) else { return nil }
-        return url
+        guard !name.isEmpty else { return [] }
+        let currentExt = (name as NSString).pathExtension.lowercased()
+        let base = (name as NSString).deletingPathExtension
+        guard !base.isEmpty else { return [name] }
+        var list = [name]
+        for ext in AudioFileInspector.candidateExtensions where ext != currentExt {
+            list.append("\(base).\(ext)")
+        }
+        return list
+    }
+
+    nonisolated static func cachedFileURL(fileName: String) -> URL? {
+        for name in candidateNames(for: fileName) {
+            let url = directory.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 2048 else { continue }
+            // 只做初筛（是音频容器、且 iOS 有解码器）。
+            // 能不能真的播出声音，由下载时的 canDecode 与播放前的一次校验决定。
+            guard let info = AudioFileInspector.inspect(url), info.playable else { continue }
+            return url
+        }
+        return nil
     }
 
     /// 视图层用：这份音频是否已在本地（魔数层面）
@@ -101,39 +128,47 @@ final class AudioCache: ObservableObject {
         return false
     }
 
-    /// 校验下载结果。返回 nil 表示合格。
-    ///
-    /// 只用「大小 + 文件头魔数 + 与网盘登记大小对比」这类确定性判断。
-    /// **绝不再用 AVFoundation 试播当门槛** —— 实测它会把完全正常的 mp3 判成不可播，
-    /// 而旧代码据此删文件，于是「已下载的音频一点播放就被删掉重下，下完还是播不了」。
+    /// 校验下载结果（**只看确定性指标**：大小、容器、与网盘登记大小对比）。
+    /// 真正的"能不能播"由 `AudioFileInspector.canDecode` 负责。
     nonisolated static func validate(_ url: URL, expectedSize: Int64) -> AudioCacheError? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = (attrs[.size] as? NSNumber)?.int64Value else {
-            return .invalidFile
-        }
-        guard size > 2048 else { return .invalidFile }
-        guard looksLikeAudio(url) else { return .notAudio }
+        guard let info = AudioFileInspector.inspect(url) else { return .invalidFile }
+        guard info.size > 2048 else { return .invalidFile }
+        guard info.playable else { return .unsupportedFormat(info.displayName) }
         // 网盘登记了大小就必须是完整文件（留 2% 容差给 ID3/封面等尾部差异）
-        if expectedSize > 0, size < Int64(Double(expectedSize) * 0.98) {
-            return .truncated(got: size, expected: expectedSize)
+        if expectedSize > 0, info.size < Int64(Double(expectedSize) * 0.98) {
+            return .truncated(got: info.size, expected: expectedSize)
         }
         return nil
     }
 
-    /// 把校验合格的临时文件原子替换成正式文件
+    /// 把真实落盘名里的后缀换成嗅出来的容器后缀（不在支持列表里就保持原样）
+    nonisolated static func resolvedFileName(_ fileName: String, withExtension ext: String?) -> String {
+        let name = (fileName as NSString).lastPathComponent
+        guard let ext, !ext.isEmpty,
+              AudioFileInspector.supportedExtensions.contains(ext) else { return name }
+        if (name as NSString).pathExtension.lowercased() == ext { return name }
+        let base = (name as NSString).deletingPathExtension
+        guard !base.isEmpty else { return name }
+        return "\(base).\(ext)"
+    }
+
+    /// 用「删掉再改名」而不是 `replaceItemAt`。
+    /// `replaceItemAt` 在「目标文件正被 AVPlayer 打开」时会留下读得到文件名、
+    /// 内容却是旧残片的怪状态（正是"下完了却播不了"的一个来源）。
+    /// POSIX 的 unlink 语义保证：正在读的文件描述符不会因为改名/删除而失效，
+    /// 所以播放中的文件被替换是安全的。
     nonisolated static func commit(staging: URL, to destination: URL) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: destination.path) {
-            _ = try fm.replaceItemAt(destination, withItemAt: staging)
-        } else {
-            try fm.moveItem(at: staging, to: destination)
+            try? fm.removeItem(at: destination)
         }
+        try fm.moveItem(at: staging, to: destination)
     }
 
     nonisolated func remove(fileName: String) {
-        let name = (fileName as NSString).lastPathComponent
-        let url = Self.directory.appendingPathComponent(name)
-        try? FileManager.default.removeItem(at: url)
+        for name in Self.candidateNames(for: fileName) {
+            try? FileManager.default.removeItem(at: Self.directory.appendingPathComponent(name))
+        }
     }
 
     func progressValue(forFile fileName: String) -> Double? { progress[(fileName as NSString).lastPathComponent] }
@@ -143,20 +178,22 @@ final class AudioCache: ObservableObject {
 
     /// 确保本地有这份音频；没有就下载。
     /// - Parameters:
-    ///   - fileName: 目标文件名（不含目录）——**去重与进度都以它为 key**
+    ///   - fileName: 请求的文件名（不含目录）——**去重与进度都以它为 key**
     ///   - expectedSize: 网盘登记的文件大小（字节）。>0 时用于判断是否下完整。
     ///   - remoteURL: 延迟获取真实下载地址（dlink），只有真要下载时才会调用
     ///   - onProgress: 0...1 进度回调（主线程）。后加入的调用方同样能收到进度。
-    /// - Returns: 本地文件 URL（已通过完整性校验）
+    /// - Returns: 本地文件（**fileName 是真实落盘名**，后缀可能和请求的不一样）
     func ensureLocal(
         fileName: String,
         expectedSize: Int64 = 0,
         remoteURL: @escaping @MainActor () async throws -> URL,
         onProgress: ((Double) -> Void)? = nil
-    ) async throws -> URL {
+    ) async throws -> CachedAudio {
         let name = (fileName as NSString).lastPathComponent
 
-        if let cached = cachedURL(fileName: name) { return cached }
+        if let cached = cachedURL(fileName: name) {
+            return CachedAudio(url: cached, fileName: cached.lastPathComponent)
+        }
 
         // 登记进度观察者：不管是发起方还是后来加入的，都能拿到同一个下载的进度
         let observerID = UUID()
@@ -167,7 +204,7 @@ final class AudioCache: ObservableObject {
             return try await running.value
         }
 
-        let task = Task<URL, Error> { @MainActor in
+        let task = Task<CachedAudio, Error> { @MainActor in
             try await self.performDownload(fileName: name, expectedSize: expectedSize, remoteURL: remoteURL)
         }
         inFlight[name] = task
@@ -184,7 +221,7 @@ final class AudioCache: ObservableObject {
         fileName: String,
         expectedSize: Int64,
         remoteURL: @escaping @MainActor () async throws -> URL
-    ) async throws -> URL {
+    ) async throws -> CachedAudio {
         try ensureDirectory()
         progress[fileName] = 0
         downloading.insert(fileName)
@@ -194,10 +231,6 @@ final class AudioCache: ObservableObject {
         }
 
         let remote = try await remoteURL()
-        let dest = Self.directory.appendingPathComponent(fileName)
-        // 注意：这里**不能**预先删 dest —— 可能有播放器正读着它。
-        // 替换动作放在拿到完整临时文件并校验通过之后原子完成。
-
         logger.info("开始下载：\(fileName, privacy: .public)")
 
         var lastError: Error = AudioCacheError.invalidFile
@@ -214,9 +247,29 @@ final class AudioCache: ObservableObject {
                     logger.error("下载结果不合格：\(problem.errorDescription ?? "", privacy: .public)")
                     continue
                 }
-                try Self.commit(staging: staging, to: dest)
-                logger.info("下载完成：\(fileName, privacy: .public)")
-                return dest
+
+                // 关键一步：把临时文件改成**真实容器后缀**再交给系统解码校验。
+                // AVFoundation 是按扩展名挑 demuxer 的，`.part` 一律不认 ——
+                // 旧版就是拿 .part 做深校验，把所有好文件都判成"不可播"才删文件死循环的。
+                let info = AudioFileInspector.inspect(staging)
+                let probe = Self.directory.appendingPathComponent(".\(UUID().uuidString).\(info?.ext ?? "mp3")")
+                try? FileManager.default.removeItem(at: probe)
+                try FileManager.default.moveItem(at: staging, to: probe)
+
+                let verdict = await AudioFileInspector.canDecode(probe)
+                guard verdict.ok else {
+                    try? FileManager.default.removeItem(at: probe)
+                    let format = info?.displayName ?? "未知格式"
+                    lastError = AudioCacheError.undecodable(format: format, detail: verdict.detail)
+                    logger.error("下载到的文件解不开：\(format, privacy: .public) / \(verdict.detail, privacy: .public)")
+                    continue
+                }
+
+                let finalName = Self.resolvedFileName(fileName, withExtension: info?.ext)
+                let dest = Self.directory.appendingPathComponent(finalName)
+                try Self.commit(staging: probe, to: dest)
+                logger.info("下载完成：\(finalName, privacy: .public)，时长 \(verdict.duration, privacy: .public) 秒")
+                return CachedAudio(url: dest, fileName: finalName)
             } catch {
                 lastError = error
                 try? FileManager.default.removeItem(at: staging)
@@ -268,6 +321,8 @@ final class AudioCache: ObservableObject {
 enum AudioCacheError: LocalizedError {
     case invalidFile
     case notAudio
+    case unsupportedFormat(String)
+    case undecodable(format: String, detail: String)
     case truncated(got: Int64, expected: Int64)
     case http(Int)
     case cancelled
@@ -276,6 +331,10 @@ enum AudioCacheError: LocalizedError {
         switch self {
         case .invalidFile: return "音频文件不完整，请重试"
         case .notAudio: return "下载到的不是可播放的音频，链接可能已过期，请重新连接百度网盘后再试"
+        case .unsupportedFormat(let format):
+            return "这个文件是 \(format) 格式，iPhone 无法播放。请在百度网盘里换成 MP3 或 M4A 的版本"
+        case .undecodable(let format, let detail):
+            return "下载到的 \(format) 文件系统解不开（\(detail)），可能是文件本身损坏，请重新连接百度网盘再试"
         case .truncated(let got, let expected):
             let gotMB = String(format: "%.1f", Double(got) / 1024 / 1024)
             let expMB = String(format: "%.1f", Double(expected) / 1024 / 1024)

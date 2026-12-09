@@ -23,6 +23,8 @@ final class AudioEngine: ObservableObject {
     @Published var isABLooping = false
     @Published var currentTrackTitle = ""
     @Published var errorMessage = ""
+    /// 当前音频文件的一行体检结论（大小 · 真实格式 · 文件头），失败卡片上展示
+    @Published var fileInfo = ""
     @Published var abRepeatCount = 0
     /// 正在准备（取地址 / 下载 / 缓冲）
     @Published var isLoading = false
@@ -94,6 +96,7 @@ final class AudioEngine: ObservableObject {
         playerItem = item
         self.player = player
         currentURL = fileURL
+        fileInfo = AudioFileInspector.summaryLine(for: fileURL)
 
         currentTrackTitle = title
         self.rate = rate
@@ -189,7 +192,21 @@ final class AudioEngine: ObservableObject {
             }
         }
         if ns.domain == AVFoundationErrorDomain {
-            return "音频解码失败（\(ns.code)）"
+            // 只报 -11800 看不出问题，把底层链上的错误码一起带上：
+            // OSStatus -12746 = 格式不支持（WMA/APE 这类），-39 = 文件尾损坏，
+            // -12839 / -12847 之类才真的是容器结构坏。
+            var codes = ["AV-\(ns.code)"]
+            var current = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            var depth = 0
+            while let inner = current, depth < 3 {
+                let label = inner.domain == NSOSStatusErrorDomain
+                    ? "OSStatus"
+                    : String(inner.domain.prefix(10))
+                codes.append("\(label)-\(inner.code)")
+                current = inner.userInfo[NSUnderlyingErrorKey] as? NSError
+                depth += 1
+            }
+            return "音频解码失败（\(codes.joined(separator: " / "))）"
         }
         return ns.localizedDescription
     }

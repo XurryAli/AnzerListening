@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import SwiftUI
 import Combine
+import OSLog
 
 // MARK: - 纯值快照
 // 页面只渲染快照，不长期持有 SwiftData 对象，避免「删除计划 → 旧视图读已删除对象」闪退。
@@ -117,6 +118,11 @@ final class AppState: ObservableObject {
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
     private var cancellables: Set<AnyCancellable> = []
+    /// 本会话内已经"解码器验证通过"的文件名，避免每次播放都重新验一遍
+    private var verifiedFiles: Set<String> = []
+    /// 本会话内已经自动修过（删掉重下）的文件名，**每份最多一次**，防止死循环
+    private var repairedFiles: Set<String> = []
+    private let logger = Logger(subsystem: "com.anze.listening", category: "appstate")
 
     /// 本地音频缓存（下载 + 已下载管理）
     let cache = AudioCache.shared
@@ -170,13 +176,25 @@ final class AppState: ObservableObject {
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
         }
-        // 播放器报错：只提示，**绝不自动删缓存**。
-        // 旧版"解码失败就删文件并自动重下"是死循环的另一半：
-        // 一次偶发的加载失败 → 好文件被删 → 重下 → 再失败 → 再删……
-        // 家长要重下可以点播放页的「重新下载」，那才是明确的意图。
-        audio.onPlaybackError = { [weak self] message, _ in
+        // 播放器报错：**每份文件最多自动修一次**（删掉重下），之后再失败就只提示。
+        // 之所以敢自动修：下载路径已经保证"系统解码器能打开才落盘"，
+        // 所以"验过还能失败"只可能是文件在磁盘上被破坏，重下这一次必然能好；
+        // 而"每份最多一次"这条硬限制彻底堵死了旧版"删-下-删"的死循环。
+        audio.onPlaybackError = { [weak self] message, fileSuspect in
             Task { @MainActor in
                 guard let self else { return }
+                guard fileSuspect, let id = self.currentTrackID else {
+                    self.toast("播放失败：\(message)")
+                    return
+                }
+                let key = self.track(byID: id)?.localFileName ?? ""
+                if !key.isEmpty, !self.repairedFiles.contains(key) {
+                    self.repairedFiles.insert(key)
+                    self.verifiedFiles.remove((key as NSString).lastPathComponent)
+                    self.toast("这份音频解不开，正在重新下载…")
+                    await self.redownload(trackID: id)
+                    return
+                }
                 self.toast("播放失败：\(message)")
             }
         }
@@ -1050,51 +1068,79 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 本地可播放文件：命中缓存**直接返回**；否则下载（进度 0...1）。
+    /// 本地可播放文件：命中缓存**可直接用**；否则下载（进度 0...1）。
     ///
-    /// 关键：**命中缓存绝不删文件、绝不重新下载**。
-    /// 旧版在这里做 AVFoundation 深度校验，校验不过就删文件重下，
-    /// 而那个校验会把正常 mp3 误判为不可播 —— 于是"已下载的音频一点播放
-    /// 就被删掉重下，下完还是播不了"，正是家长反馈的现象。
+    /// 这里的"校验"分两层，缺一不可：
+    /// 1. `cache.cachedURL` 只做同步初筛（存在、够大、是音频容器）——供列表 UI 用；
+    /// 2. `verifyLocalFile` 让系统解码器真的打开一次，**只有它能判断"这份文件能不能播"**。
+    ///    旧版跳过了第 2 层，于是"下完的残片"会被当成已下载，一点播放就是 -11800。
+    ///
+    /// 校验不过 = 磁盘上这份是坏文件（同一份只验一次，结果缓存在内存里）→ 删掉重下。
+    /// 因为下载路径已经保证"能解码才落盘"，所以这个重下绝不会陷入死循环。
     func localFileURL(trackID: UUID, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
         guard let track = self.track(byID: trackID) else {
             throw NetdiskError.api("音频记录不存在")
         }
         if let name = track.localFileName, let cached = cache.cachedURL(fileName: name) {
-            return cached
+            if await verifyLocalFile(cached) { return cached }
+            // 旧版本下载器留下的残片：文件头正常、大小也够，系统却解不开
+            cache.remove(fileName: name)
+            if let fresh = self.track(byID: trackID) {
+                fresh.localFileName = nil
+                try? context?.save()
+            }
         }
         guard let fsID = track.fsID, !fsID.isEmpty else {
             throw NetdiskError.api("缺少网盘标识，请从资源库重新添加")
         }
         let fileName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
         let netdisk = self.netdisk
-        let url = try await cache.ensureLocal(
+        let cachedAudio = try await cache.ensureLocal(
             fileName: fileName,
             expectedSize: track.fileSize,
             remoteURL: { try await netdisk.downloadLink(fsID: fsID) },
             onProgress: onProgress
         )
         if let fresh = self.track(byID: trackID) {
-            fresh.localFileName = "Audio/" + fileName
+            fresh.localFileName = "Audio/" + cachedAudio.fileName
             try? context?.save()
         }
-        return url
+        verifiedFiles.insert(cachedAudio.fileName)
+        return cachedAudio.url
     }
 
     /// 资源库试听用：把网盘文件落到本地再播，行为和正式播放一致。
     func localFileURL(forFile file: NetdiskFile, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
         let fileName = AudioCache.fileName(for: file.name, remotePath: file.path)
+        if let cached = cache.cachedURL(fileName: fileName) {
+            if await verifyLocalFile(cached) { return cached }
+            cache.remove(fileName: fileName)
+        }
         let netdisk = self.netdisk
-        let url = try await cache.ensureLocal(
+        let cachedAudio = try await cache.ensureLocal(
             fileName: fileName,
             expectedSize: file.size,
             remoteURL: { try await netdisk.downloadLink(fsID: file.id) },
             onProgress: onProgress
         )
         let track = self.track(for: file)
-        track.localFileName = "Audio/" + fileName
+        track.localFileName = "Audio/" + cachedAudio.fileName
         try? context?.save()
-        return url
+        verifiedFiles.insert(cachedAudio.fileName)
+        return cachedAudio.url
+    }
+
+    /// 让系统解码器真的打开一次；同一份文件一个会话只验一次。
+    private func verifyLocalFile(_ url: URL) async -> Bool {
+        let key = url.lastPathComponent
+        if verifiedFiles.contains(key) { return true }
+        let verdict = await AudioFileInspector.canDecode(url)
+        if verdict.ok {
+            verifiedFiles.insert(key)
+            return true
+        }
+        logger.error("本地文件解码校验失败：\(key, privacy: .public) / \(verdict.detail, privacy: .public)")
+        return false
     }
 
     /// 某个网盘文件当前是否正在下载（读全局进度，和播放条共用同一个来源）
@@ -1107,7 +1153,12 @@ final class AppState: ObservableObject {
         guard let index = playQueue.firstIndex(of: trackID), index + 1 < playQueue.count else { return }
         let next = playQueue[index + 1]
         guard let track = self.track(byID: next) else { return }
-        if let name = track.localFileName, cache.cachedURL(fileName: name) != nil { return }
+        if let name = track.localFileName, cache.cachedURL(fileName: name) != nil {
+            // 只有本会话已验证过能解码的文件才跳过预取；没验过的顺手验一遍
+            if verifiedFiles.contains((name as NSString).lastPathComponent) { return }
+            Task { @MainActor in _ = try? await self.localFileURL(trackID: next) }
+            return
+        }
         guard track.fsID?.isEmpty == false else { return }
         let nextName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
         guard !cache.isDownloadingFile(nextName) else { return }

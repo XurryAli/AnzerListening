@@ -328,6 +328,10 @@ struct PlayerView: View {
                 .buttonStyle(.plain)
                 Spacer(minLength: 0)
             }
+            if !audio.fileInfo.isEmpty {
+                FitText(text: audio.fileInfo, font: .system(size: 9.5),
+                        color: Palette.textSub, lines: 2, monospaced: true)
+            }
             FitText(text: "「重新加载」直接再试一次；「重新下载」会删掉本地文件重新下",
                     font: .system(size: 10), color: Palette.textSub, lines: 2)
         }
