@@ -51,9 +51,6 @@ struct StatsView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: Metrics.gap) {
-                FitText(text: "我的成绩", font: .system(size: 24, weight: .heavy))
-                FitText(text: "看看这段时间听了多少", font: .system(size: 12), color: Palette.textSub)
-
                 statHero
                 chartCard
                 badgeRow
@@ -62,8 +59,11 @@ struct StatsView: View {
             .padding(20)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
+            .padding(.bottom, 24)
         }
         .background(Palette.appBg.ignoresSafeArea())
+        .navigationTitle("成就")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var statHero: some View {
@@ -87,10 +87,10 @@ struct StatsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(20)
-        .background(LinearGradient(colors: [Palette.purple, Color(hex: "8B7BEA")],
+        .background(LinearGradient(colors: [Palette.primary, Palette.primaryDark],
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: Color.black.opacity(0.07), radius: 12, x: 0, y: 5)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
     }
 
     private var chartCard: some View {
@@ -101,7 +101,7 @@ struct StatsView: View {
                     ForEach(sevenDays, id: \.label) { day in
                         VStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(day.isToday ? Palette.primary : Palette.sky)
+                                .fill(day.isToday ? Palette.primary : Palette.primary.opacity(0.22))
                                 .frame(height: max(CGFloat(day.minutes) / CGFloat(maxMinutes) * 100, 6))
                             FitText(text: day.label, font: .system(size: 10), color: Palette.textSub,
                                     alignment: .center)

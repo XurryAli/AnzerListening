@@ -2,13 +2,17 @@ import Foundation
 import AVFoundation
 import OSLog
 
-/// 资源库「点听预览」播放器：与核心 AudioEngine 完全独立。
-/// 只做播放/暂停，不写播放记录、不进听单/计划队列、不显示锁屏信息。
+/// 资源库「试听」播放器：与核心 AudioEngine 完全独立。
+/// 只播本地缓存文件（由 AppState.localFileURL(forFile:) 先落盘），
+/// 不写播放记录、不进队列、不占锁屏。
 @MainActor
 final class PreviewPlayer: ObservableObject {
     @Published var isPlaying = false
     @Published var playingID: String?
     @Published var errorMessage = ""
+    /// 正在准备（下载）中的文件 id
+    @Published var preparingID: String?
+    @Published var progress: Double = 0
 
     private var player: AVPlayer?
     private var statusObservation: NSKeyValueObservation?
@@ -25,39 +29,41 @@ final class PreviewPlayer: ObservableObject {
         }
     }
 
-    /// 切换播放：同一 id 再次点击则暂停；不同 id 则切换。
-    func toggle(id: String, url: URL) async {
+    func toggle(id: String, url: URL) {
         if playingID == id && isPlaying {
             pause()
             return
         }
-        await play(id: id, url: url)
+        play(id: id, url: url)
     }
 
-    func play(id: String, url: URL) async {
+    func play(id: String, url: URL) {
         cleanup()
-
-        let asset: AVURLAsset
-        if url.isFileURL {
-            asset = AVURLAsset(url: url)
-        } else {
-            let headers = ["User-Agent": "pan.baidu.com", "Referer": "https://pan.baidu.com/"]
-            asset = StreamResourceLoader.asset(realURL: url, headers: headers)
-        }
-        let item = AVPlayerItem(asset: asset)
-        item.audioTimePitchAlgorithm = .timeDomain
-
-        player = AVPlayer(playerItem: item)
-        playingID = id
-        isPlaying = true
+        preparingID = nil
         errorMessage = ""
+        guard url.isFileURL else {
+            errorMessage = "只能试听已缓存的音频"
+            return
+        }
+
+        let item = AVPlayerItem(url: url)
+        item.audioTimePitchAlgorithm = .timeDomain
+        let player = AVPlayer(playerItem: item)
+        self.player = player
+        playingID = id
 
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
             Task { @MainActor in
                 guard let self else { return }
-                if observed.status == .failed {
-                    self.errorMessage = observed.error?.localizedDescription ?? "预览失败"
+                switch observed.status {
+                case .readyToPlay:
+                    self.isPlaying = true
+                    player.play()
+                case .failed:
+                    self.errorMessage = AudioEngine.describe(error: observed.error)
                     self.isPlaying = false
+                default:
+                    break
                 }
             }
         }
@@ -72,8 +78,6 @@ final class PreviewPlayer: ObservableObject {
                 self?.playingID = nil
             }
         }
-
-        player?.play()
     }
 
     func pause() {

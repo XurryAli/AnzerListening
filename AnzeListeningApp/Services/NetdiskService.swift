@@ -170,8 +170,8 @@ final class NetdiskService: ObservableObject {
         ]
         guard let url = comps.url else { throw NetdiskError.invalidURL }
         var request = URLRequest(url: url)
-        request.setValue("pan.baidu.com", forHTTPHeaderField: "Referer")
-        request.setValue("ndisk", forHTTPHeaderField: "User-Agent")
+        request.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+        request.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 15
         let (data, _) = try await session.data(for: request)
         let decoded = try JSONDecoder().decode(MetaResponse.self, from: data)
@@ -214,7 +214,8 @@ final class NetdiskService: ObservableObject {
     func downloadToLocal(file: NetdiskFile, progress: ((Double) -> Void)? = nil) async throws -> String {
         let remote = try await downloadLink(fsID: file.id)
         var request = URLRequest(url: remote)
-        request.setValue("pan.baidu.com", forHTTPHeaderField: "Referer")
+        request.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+        request.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
 
         let (tempURL, response) = try await session.download(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {

@@ -61,11 +61,21 @@ struct ResourceView: View {
                 .padding(20)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
-                .padding(.bottom, 100)
+                .padding(.bottom, 20)
             }
             .refreshable { await load() }
             .background(Palette.appBg.ignoresSafeArea())
             .navigationBarHidden(true)
+            .simultaneousGesture(
+                // 文件夹层支持左滑返回上一级
+                DragGesture(minimumDistance: 24).onEnded { value in
+                    guard !path.isEmpty,
+                          value.startLocation.x < 32,
+                          value.translation.width > 90 else { return }
+                    path.removeLast()
+                    Task { await load() }
+                }
+            )
             .task { await load() }
             .sheet(isPresented: $showAuth) { authSheet }
             .sheet(isPresented: $showAddToPlaylist) { addToPlaylistSheet }
@@ -253,26 +263,37 @@ struct ResourceView: View {
         let inPlaylist = local.map { app.isTrackInAnyPlaylist($0.id) } ?? false
         let inPlan = local.map { app.isTrackInAnyPlan($0.id) } ?? false
         let previewing = app.preview.playingID == file.id && app.preview.isPlaying
+        let preparingPreview = app.preview.preparingID == file.id
         return HStack(spacing: 10) {
             // 播放 / 暂停（独立预览）
             Button {
                 Task { await preview(file) }
             } label: {
                 ZStack {
-                    Circle().fill(previewing ? Palette.primary : Palette.mintLight)
-                    Image(systemName: previewing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(previewing ? .white : Palette.mintDark)
+                    Circle().fill(preparingPreview ? Palette.primaryLight
+                                  : (previewing ? Palette.primary : Palette.mintLight))
+                    if preparingPreview {
+                        ProgressView().scaleEffect(0.65)
+                    } else {
+                        Image(systemName: previewing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(previewing ? .white : Palette.mintDark)
+                    }
                 }
             }
             .frame(width: 38, height: 38)
             .buttonStyle(.plain)
-            .accessibilityLabel(previewing ? "暂停预览" : "播放预览")
+            .accessibilityLabel(previewing ? "暂停试听" : "试听")
 
             VStack(alignment: .leading, spacing: 3) {
                 FitText(text: file.name, font: .system(size: 13, weight: .bold), lines: 1)
                 HStack(spacing: 5) {
-                    FitText(text: formatSize(file.size), font: .system(size: 11), color: Palette.textSub, lines: 1)
+                    if preparingPreview {
+                        FitText(text: "下载中 \(Int(app.preview.progress * 100))%",
+                                font: .system(size: 11, weight: .semibold), color: Palette.primary, lines: 1)
+                    } else {
+                        FitText(text: formatSize(file.size), font: .system(size: 11), color: Palette.textSub, lines: 1)
+                    }
                     if downloaded { StateTag(kind: .download) }
                     if inPlaylist {
                         FitText(text: "已在听单", font: .system(size: 9, weight: .bold),
@@ -454,26 +475,26 @@ struct ResourceView: View {
         isLoading = false
     }
 
-    /// 资源库预览：走独立播放器，不加入听单/计划，不影响核心播放
+    /// 资源库试听：把音频落到本地缓存后由独立播放器播放，不影响核心播放。
+    /// 第一次点要等下载（有进度），之后再次点就是秒开。
     private func preview(_ file: NetdiskFile) async {
-        let track = app.track(for: file)
-        let url: URL
-        if let local = track.localFileName,
-           let localURL = NetdiskService.localURL(fileName: local),
-           FileManager.default.fileExists(atPath: localURL.path) {
-            url = localURL
-        } else if let fsID = track.fsID, !fsID.isEmpty {
-            do {
-                let dlink = try await app.netdisk.downloadLink(fsID: fsID)
-                // 先解析 302 拿到 CDN 直链，预览起播更快更稳
-                url = await app.netdisk.resolvePlayableURL(dlink)
-            }
-            catch { app.toast("预览失败：\(error.localizedDescription)"); return }
-        } else {
-            app.toast("无法预览这首音频")
+        if app.preview.playingID == file.id {
+            app.preview.toggle(id: file.id, url: URL(fileURLWithPath: "/dev/null"))
             return
         }
-        await app.preview.toggle(id: file.id, url: url)
+        app.preview.preparingID = file.id
+        app.preview.progress = 0
+        defer { app.preview.preparingID = nil }
+
+        do {
+            let url = try await app.localFileURL(forFile: file) { value in
+                app.preview.progress = value
+            }
+            app.preview.toggle(id: file.id, url: url)
+            try? context.save()
+        } catch {
+            app.toast("试听失败：\(AppState.friendlyMessage(error))")
+        }
     }
 
     private func download(_ items: [NetdiskFile]) async {
@@ -481,13 +502,9 @@ struct ResourceView: View {
         for file in items {
             downloadingID = file.id
             do {
-                let localName = try await app.netdisk.downloadToLocal(file: file)
-                let track = app.track(for: file)
-                track.localFileName = localName
-                track.fileSize = file.size
-                try? context.save()
+                _ = try await app.localFileURL(forFile: file)
             } catch {
-                app.toast("下载失败：\(error.localizedDescription)")
+                app.toast("下载失败：\(AppState.friendlyMessage(error))")
             }
         }
         downloadingID = nil

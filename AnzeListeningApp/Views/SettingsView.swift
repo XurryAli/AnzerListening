@@ -23,6 +23,8 @@ struct SettingsView: View {
             }
         }
         .background(Palette.appBg.ignoresSafeArea())
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPlanEdit) {
             PlanEditView().environmentObject(app)
         }
@@ -34,10 +36,10 @@ struct SettingsView: View {
         VStack(spacing: 20) {
             Spacer()
             ZStack {
-                RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Palette.purpleLight)
-                Image(systemName: "lock.fill").font(.system(size: 40)).foregroundStyle(Palette.purple)
+                RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Palette.primaryLight)
+                Image(systemName: "lock.fill").font(.system(size: 34)).foregroundStyle(Palette.primary)
             }
-            .frame(width: 88, height: 88)
+            .frame(width: 78, height: 78)
             FitText(text: "家长专属区域", font: .system(size: 19, weight: .heavy))
             FitText(text: "请家长回答下面的问题", font: .system(size: 13), color: Palette.textSub)
 
@@ -66,7 +68,7 @@ struct SettingsView: View {
                 FitText(text: "确认", font: .system(size: 15, weight: .bold), color: .white,
                         alignment: .center)
                     .frame(width: 180, height: 48)
-                    .background(Palette.purple)
+                    .background(Palette.primary)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             Spacer()
@@ -78,8 +80,8 @@ struct SettingsView: View {
     private var settingsPanel: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
-                FitText(text: "家长设置", font: .system(size: 24, weight: .heavy))
-                FitText(text: "孩子看不到这一页", font: .system(size: 12), color: Palette.textSub)
+                FitText(text: "家长控制", font: .system(size: 18, weight: .bold))
+                FitText(text: "孩子看不到这一页", font: .system(size: 11), color: Palette.textSub)
 
                 group {
                     stepRow(icon: "clock.badge.fill", title: "每日听力上限",

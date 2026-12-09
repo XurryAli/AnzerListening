@@ -28,9 +28,12 @@ struct PlanView: View {
             .padding(16)
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
-            .padding(.bottom, 96)
+            .padding(.bottom, 20)
         }
         .background(Palette.appBg.ignoresSafeArea())
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .enableSwipeBack()
         .sheet(isPresented: $showPlanEditor) {
             PlanWizardView(editingID: editingPlanID).environmentObject(app)
                 .onDisappear { editingPlanID = nil }

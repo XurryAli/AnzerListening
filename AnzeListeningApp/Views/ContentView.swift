@@ -3,53 +3,31 @@ import SwiftData
 
 struct ContentView: View {
     @EnvironmentObject var app: AppState
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
 
-    private var isPad: Bool { sizeClass == .regular }
-
-    private let iPadTabs: [(title: String, icon: String, tab: AppState.Tab)] = [
-        ("首页", "house.fill", .home),
-        ("计划", "calendar.badge.clock", .plan),
-        ("资源", "folder.fill", .resource),
-        ("成绩", "rosette", .stats),
-        ("我的", "gearshape.fill", .settings)
-    ]
-
-    /// 迷你播放条是否显示：只要选过音频就一直在，和苹果播客一致
+    /// 迷你播放条：只要选过音频就一直在
     private var showMiniPlayer: Bool { app.currentTrackID != nil }
 
     var body: some View {
-        ZStack {
-            Palette.appBg.ignoresSafeArea()
+        VStack(spacing: 0) {
+            ZStack {
+                Palette.appBg.ignoresSafeArea()
+                tabContent
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if isPad {
-                iPadLayout
-            } else {
-                iPhoneLayout
+            if showMiniPlayer {
+                MiniPlayerBar(audio: app.audio)
+                    .environmentObject(app)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // 全局 toast
-            if let message = app.toastMessage {
-                VStack {
-                    Spacer()
-                    Text(message)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
-                        .background(Palette.text.opacity(0.92))
-                        .clipShape(Capsule())
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, showMiniPlayer ? 150 : 96)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                .animation(.easeOut(duration: 0.2), value: app.toastMessage)
-                .allowsHitTesting(false)
-                .zIndex(100)
-            }
+            RootTabBar(selection: $app.selectedTab)
         }
+        .background(Palette.appBg.ignoresSafeArea())
+        .animation(.easeInOut(duration: 0.22), value: showMiniPlayer)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 app.refreshTodayTasks()
@@ -60,71 +38,104 @@ struct ContentView: View {
             PlayerView(audio: app.audio).environmentObject(app)
         }
         .overlay(alignment: .bottom) {
-            if showMiniPlayer {
-                MiniPlayerBar(audio: app.audio)
-                    .environmentObject(app)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(60)
+            if let message = app.toastMessage {
+                Text(message)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Palette.text.opacity(0.92))
+                    .clipShape(Capsule())
+                    .padding(.horizontal, 32)
+                    .padding(.bottom, showMiniPlayer ? 118 : 64)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .allowsHitTesting(false)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: showMiniPlayer)
+        .animation(.easeOut(duration: 0.2), value: app.toastMessage)
     }
 
-    // MARK: iPhone：TabView（无播放 tab）
-    private var iPhoneLayout: some View {
-        TabView(selection: $app.selectedTab) {
-            HomeView().tag(AppState.Tab.home)
-                .tabItem { Label("首页", systemImage: "house.fill") }
-            PlanView().tag(AppState.Tab.plan)
-                .tabItem { Label("计划", systemImage: "calendar.badge.clock") }
-            ResourceView().tag(AppState.Tab.resource)
-                .tabItem { Label("资源", systemImage: "folder.fill") }
-            StatsView().tag(AppState.Tab.stats)
-                .tabItem { Label("成绩", systemImage: "rosette") }
-            SettingsView().tag(AppState.Tab.settings)
-                .tabItem { Label("我的", systemImage: "gearshape.fill") }
-        }
-        .tint(Palette.primary)
-    }
-
-    // MARK: iPad：左侧导航 + 右侧内容
-    private var iPadLayout: some View {
-        NavigationSplitView {
-            List {
-                ForEach(iPadTabs, id: \.tab) { item in
-                    Button { app.selectedTab = item.tab } label: {
-                        Label(item.title, systemImage: item.icon)
-                            .foregroundStyle(app.selectedTab == item.tab ? Palette.primary : Palette.text)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("安泽听力宝")
-        } detail: {
-            Group {
-                switch app.selectedTab {
-                case .plan: PlanView()
-                case .resource: ResourceView()
-                case .stats: StatsView()
-                case .settings: SettingsView()
-                default: HomeView()
-                }
-            }
+    @ViewBuilder
+    private var tabContent: some View {
+        switch app.selectedTab {
+        case .home: HomeView()
+        case .resource: ResourceView()
+        case .settings: ProfileView()
         }
     }
 }
 
-// MARK: - 全局悬浮迷你播放条（苹果播客风格：悬浮胶囊，置于 TabBar 之上）
+// MARK: - 自绘底部 Tab 栏
+//
+// 不用系统 TabView：系统 TabBar 高度不透明，悬浮的迷你播放条要么压住它、
+// 要么得靠魔法数字抬高。自绘后三者是 VStack 里的兄弟节点，永远不会互相遮挡。
+
+struct RootTabBar: View {
+    @Binding var selection: AppState.Tab
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private struct Item: Identifiable {
+        let tab: AppState.Tab
+        let title: String
+        let symbol: String
+        var id: Int { tab.rawValue }
+    }
+
+    private var items: [Item] {
+        [
+            Item(tab: .home, title: "首页", symbol: "house.fill"),
+            Item(tab: .resource, title: "资源", symbol: "square.grid.2x2.fill"),
+            Item(tab: .settings, title: "我的", symbol: "person.crop.circle.fill")
+        ]
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items) { item in
+                Button {
+                    if selection == item.tab { return }
+                    selection = item.tab
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 20, weight: selection == item.tab ? .semibold : .regular))
+                        FitText(text: item.title,
+                                font: .system(size: 10, weight: selection == item.tab ? .bold : .medium),
+                                color: selection == item.tab ? Palette.primary : Palette.textSub,
+                                lines: 1, alignment: .center)
+                    }
+                    .foregroundStyle(selection == item.tab ? Palette.primary : Palette.textSub)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+            }
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .frame(maxWidth: sizeClass == .regular ? 560 : .infinity)
+        .background(
+            Palette.surface
+                .ignoresSafeArea(edges: .bottom)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Palette.line).frame(height: 0.5)
+                }
+        )
+    }
+}
+
+// MARK: - 悬浮迷你播放条（贴在 Tab 栏上方，点击进全屏播放页）
 
 struct MiniPlayerBar: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var audio: AudioEngine
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var title: String {
-        let t = audio.currentTrackTitle
-        return t.isEmpty ? "正在播放" : t
+        let value = audio.currentTrackTitle
+        return value.isEmpty ? "正在播放" : value
     }
     private var isPlaying: Bool { audio.status == .playing }
     private var progress: CGFloat {
@@ -134,69 +145,57 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            // 封面
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LinearGradient(colors: [Palette.mintLight, Palette.skyLight],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Palette.primaryLight)
                 Image(systemName: "waveform")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Palette.primary)
             }
-            .frame(width: 40, height: 40)
+            .frame(width: 38, height: 38)
 
             VStack(alignment: .leading, spacing: 2) {
-                FitText(text: title, font: .system(size: 13, weight: .bold), lines: 1)
-                HStack(spacing: 5) {
+                FitText(text: title, font: .system(size: 13, weight: .semibold), lines: 1)
+                if app.preparing {
+                    FitText(text: "下载音频 \(Int(app.downloadProgress * 100))%",
+                            font: .system(size: 10), color: Palette.primary, lines: 1)
+                } else {
                     FitText(text: app.playQueueName.isEmpty ? "安泽听力宝" : app.playQueueName,
                             font: .system(size: 10), color: Palette.textSub, lines: 1)
-                    if audio.isLoading {
-                        Text("缓冲中…")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Palette.primary)
-                    } else if audio.duration > 0 {
-                        Text(DateUtil.timeString(audio.currentTime))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Palette.textSub)
-                    }
                 }
             }
 
             Spacer(minLength: 4)
 
-            if audio.isLoading {
-                ProgressView().scaleEffect(0.8)
-                    .frame(width: 34, height: 34)
+            if app.preparing || audio.isLoading {
+                ProgressView().scaleEffect(0.75).frame(width: 34, height: 34)
             } else {
                 Button { audio.toggle() } label: {
                     ZStack {
                         Circle().fill(Palette.primary)
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 14, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(.white)
                     }
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "暂停" : "播放")
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .background(
-            // 进度细线压在卡片底部
             ZStack(alignment: .bottomLeading) {
                 Palette.surface
-                GeometryReader { g in
-                    Rectangle().fill(Palette.primary.opacity(0.85))
-                        .frame(width: g.size.width * progress, height: 2.5)
+                GeometryReader { geo in
+                    Rectangle().fill(Palette.primary.opacity(0.9))
+                        .frame(width: geo.size.width * progress, height: 2)
                 }
             }
         )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 4)
-        .padding(.horizontal, 12)
-        .padding(.bottom, sizeClass == .regular ? 16 : 64) // 抬到 TabBar 之上
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 3)
         .contentShape(Rectangle())
         .onTapGesture { app.showingPlayer = true }
         .accessibilityAddTraits(.isButton)

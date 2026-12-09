@@ -7,11 +7,11 @@ enum PlayerStatus: Equatable {
     case stopped, playing, paused
 }
 
-/// 基于 AVPlayer 的在线/本地统一播放器。
-/// - 在线播放：优先直接播 302 解析后的 CDN 直链；不行再走 StreamResourceLoader 注入 header
-/// - 变速不变调：playerItem.audioTimePitchAlgorithm = .timeDomain
-/// - AB 复读：用比例存点，播放过程中自动跳回 A
-/// - 后台/锁屏：MPRemoteCommandCenter + NowPlayingInfo
+/// 统一播放器：**只播本地文件**。
+///
+/// 网盘音频统一由 `AudioCache` 先下载到 Documents/Audio 再播放（file://），
+/// 这样可以彻底绕开百度 dlink 的 302 + 鉴权导致的各种「加载失败」。
+/// 播放器自身只负责：加载、就绪、变速不变调、AB 复读、锁屏控制、睡眠定时。
 @MainActor
 final class AudioEngine: ObservableObject {
     @Published var status: PlayerStatus = .stopped
@@ -24,7 +24,7 @@ final class AudioEngine: ObservableObject {
     @Published var currentTrackTitle = ""
     @Published var errorMessage = ""
     @Published var abRepeatCount = 0
-    /// 正在缓冲 / 准备中（播放页据此显示「正在连接音频…」）
+    /// 正在准备（取地址 / 下载 / 缓冲）
     @Published var isLoading = false
 
     private var player: AVPlayer?
@@ -33,29 +33,19 @@ final class AudioEngine: ObservableObject {
     private var durationObservation: NSKeyValueObservation?
     private var statusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeObserver: NSObjectProtocol?
 
     private var progressSink: ((TimeInterval) -> Void)?
     private var completionSink: (() -> Void)?
     private var pendingResume: TimeInterval?
     private var didApplyResume = false
+    private var currentURL: URL?
+    private var loadGuard: Task<Void, Never>?
 
     private let logger = Logger(subsystem: "com.anze.listening", category: "audio")
 
-    /// 根据 URL 类型创建可播放的 Asset：
-    /// - 本地 file:// 直接播放
-    /// - 网络地址走 StreamResourceLoader 注入百度 dlink 必需的 header
-    static func makeAsset(for url: URL) -> AVURLAsset {
-        if url.isFileURL { return AVURLAsset(url: url) }
-        let headers = [
-            "User-Agent": "pan.baidu.com",
-            "Referer": "https://pan.baidu.com/"
-        ]
-        return StreamResourceLoader.asset(realURL: url, headers: headers)
-    }
-
-    /// 睡眠定时到点回调
     var onSleepTimerFired: (() -> Void)?
-    /// 锁屏/耳机上的上一首、下一首
     var onNextTrack: (() -> Void)?
     var onPreviousTrack: (() -> Void)?
     var onPlaybackError: ((String) -> Void)?
@@ -63,6 +53,7 @@ final class AudioEngine: ObservableObject {
     init() {
         configureAudioSession()
         setupRemoteCommands()
+        observeInterruptions()
     }
 
     private func configureAudioSession() {
@@ -77,49 +68,52 @@ final class AudioEngine: ObservableObject {
 
     // MARK: - 加载与播放
 
-    func load(
-        url: URL,
+    /// 播放本地文件。`resumeAt` 为上次进度（秒）。
+    func play(
+        fileURL: URL,
         title: String,
         resumeAt: TimeInterval = 0,
         rate: Float = 1.0,
         a: Double? = nil,
         b: Double? = nil,
-        autoplay: Bool = true,
         progress: @escaping (TimeInterval) -> Void,
         completion: @escaping () -> Void
     ) {
-        stop()
+        teardown(keepStatus: false)
 
-        let asset = Self.makeAsset(for: url)
-        let item = AVPlayerItem(asset: asset)
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        let item = AVPlayerItem(url: fileURL)
         item.audioTimePitchAlgorithm = .timeDomain
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = false
 
         playerItem = item
-        player = AVPlayer(playerItem: item)
+        self.player = player
+        currentURL = fileURL
 
         currentTrackTitle = title
         self.rate = rate
-        player?.rate = rate
         aRatio = a
         bRatio = b
         isABLooping = (a != nil && b != nil)
         progressSink = progress
         completionSink = completion
-        pendingResume = resumeAt > 0 ? resumeAt : nil
-        didApplyResume = resumeAt <= 0
+        pendingResume = resumeAt > 2 ? resumeAt : nil
+        didApplyResume = (resumeAt <= 2)
         duration = 0
         currentTime = 0
         errorMessage = ""
         isLoading = true
+        status = .playing
 
-        durationObservation = item.observe(\.duration, options: [.initial]) { [weak self] observed, _ in
+        durationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self] observed, _ in
+            let seconds = observed.duration.seconds
+            guard seconds.isFinite, seconds > 0 else { return }
             Task { @MainActor in
                 guard let self else { return }
-                let seconds = observed.duration.seconds
-                if observed.duration.isValid, seconds.isFinite, seconds > 0 {
-                    self.duration = seconds
-                    self.applyPendingResume()
-                }
+                self.duration = seconds
+                self.applyPendingResume()
                 self.updateNowPlaying()
             }
         }
@@ -127,22 +121,32 @@ final class AudioEngine: ObservableObject {
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
             Task { @MainActor in
                 guard let self else { return }
-                guard observed.status == .failed else { return }
-                let message = observed.error?.localizedDescription ?? "音频无法加载"
-                self.errorMessage = message
-                self.status = .stopped
-                self.isLoading = false
-                self.onPlaybackError?(message)
+                switch observed.status {
+                case .readyToPlay:
+                    self.loadGuard?.cancel()
+                    self.isLoading = false
+                    self.applyPendingResume()
+                    self.player?.rate = self.rate
+                    self.player?.play()
+                    self.status = .playing
+                    self.updateNowPlaying()
+                case .failed:
+                    let message = Self.describe(error: observed.error)
+                    self.errorMessage = message
+                    self.isLoading = false
+                    self.status = .stopped
+                    self.onPlaybackError?(message)
+                default:
+                    break
+                }
             }
         }
 
-        timeObserver = player?.addPeriodicTimeObserver(
+        timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 4),
             queue: .main
         ) { [weak self] time in
-            Task { @MainActor in
-                self?.tick(time: time)
-            }
+            Task { @MainActor in self?.tick(time: time) }
         }
 
         endObserver = NotificationCenter.default.addObserver(
@@ -150,79 +154,61 @@ final class AudioEngine: ObservableObject {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleEnd()
-            }
+            Task { @MainActor in self?.handleEnd() }
         }
 
-        if autoplay {
-            player?.play()
-            status = .playing
-            isLoading = false
-        } else {
-            status = .paused
-        }
+        player.play()
         updateNowPlaying()
+
+        // 本地文件一般 0.2 秒内就绪；8 秒还没就绪基本是文件损坏
+        loadGuard?.cancel()
+        loadGuard = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self, self.isLoading else { return }
+            self.isLoading = false
+            self.status = .stopped
+            self.errorMessage = "音频加载超时，文件可能已损坏"
+            self.onPlaybackError?(self.errorMessage)
+        }
     }
 
-    /// 加载并等待 AVPlayer 真正「可以播」——这样上层才知道该不该兜底下载。
-    /// 返回 false 表示这段时间内没能就绪（网络 / 403 / 格式不支持等）。
-    @discardableResult
-    func loadAndWait(
-        url: URL,
-        title: String,
-        resumeAt: TimeInterval = 0,
-        rate: Float = 1.0,
-        a: Double? = nil,
-        b: Double? = nil,
-        progress: @escaping (TimeInterval) -> Void,
-        completion: @escaping () -> Void
-    ) async -> Bool {
-        load(url: url, title: title, resumeAt: resumeAt, rate: rate, a: a, b: b,
-             autoplay: false, progress: progress, completion: completion)
-
-        // 最多等 12 秒（本地文件几乎立刻 ready，网络流一般 1-3 秒）
-        for _ in 0..<48 {
-            if let item = playerItem {
-                if item.status == .readyToPlay {
-                    isLoading = false
-                    status = .playing
-                    player?.play()
-                    updateNowPlaying()
-                    return true
-                }
-                if item.status == .failed {
-                    isLoading = false
-                    return false
-                }
-            } else {
-                isLoading = false
-                return false
+    /// 把 AVFoundation 的错误翻成人话，避免出现 "The operation could not be completed"
+    static func describe(error: Error?) -> String {
+        guard let error else { return "音频打不开，请重试" }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorNotConnectedToInternet: return "网络未连接"
+            case NSURLErrorTimedOut: return "连接超时，请检查网络"
+            case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost: return "服务器连接失败"
+            default: return "网络错误（\(ns.code)）"
             }
-            try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        isLoading = false
-        return false
+        if ns.domain == AVFoundationErrorDomain {
+            return "音频解码失败（\(ns.code)）"
+        }
+        return ns.localizedDescription
     }
 
     private func applyPendingResume() {
-        guard !didApplyResume, let target = pendingResume, duration > 0 else { return }
+        guard !didApplyResume, let target = pendingResume, duration > 1 else { return }
         didApplyResume = true
         pendingResume = nil
-        seek(to: min(max(target, 0), duration))
+        let clamped = min(max(target, 0), max(duration - 2, 0))
+        seek(to: clamped)
     }
 
     private func tick(time: CMTime) {
         guard status == .playing else { return }
         let raw = time.seconds
-        guard raw.isFinite else { return }
+        guard raw.isFinite, raw >= 0 else { return }
         currentTime = min(max(raw, 0), duration > 0 ? duration : raw)
 
         if isABLooping, let a = aRatio, let b = bRatio, b > a, duration > 0 {
-            let bSeconds = b * duration
-            if currentTime >= bSeconds - 0.08 {
+            if currentTime >= b * duration - 0.08 {
                 abRepeatCount += 1
                 seek(to: a * duration)
+                player?.play()
             }
         }
 
@@ -239,10 +225,11 @@ final class AudioEngine: ObservableObject {
             return
         }
         status = .stopped
+        isLoading = false
         completionSink?()
     }
 
-    // MARK: - 基础控制
+    // MARK: - 控制
 
     func pause() {
         guard status == .playing else { return }
@@ -252,23 +239,31 @@ final class AudioEngine: ObservableObject {
     }
 
     func resume() {
-        guard status == .paused, player != nil else { return }
-        player?.play()
-        status = .playing
-        updateNowPlaying()
+        guard player != nil else { return }
+        if status == .paused || status == .stopped {
+            player?.rate = rate
+            player?.play()
+            status = .playing
+            updateNowPlaying()
+        }
     }
 
     func toggle() {
         switch status {
         case .playing: pause()
-        case .paused: resume()
-        case .stopped:
-            // 缓冲中点暂停：取消加载
-            if isLoading { isLoading = false }
+        case .paused, .stopped: resume()
         }
     }
 
     func stop() {
+        teardown(keepStatus: false)
+        currentTrackTitle = ""
+        errorMessage = ""
+    }
+
+    private func teardown(keepStatus: Bool) {
+        loadGuard?.cancel()
+        loadGuard = nil
         if let observer = timeObserver, let player { player.removeTimeObserver(observer) }
         timeObserver = nil
         durationObservation = nil
@@ -279,7 +274,8 @@ final class AudioEngine: ObservableObject {
         player?.pause()
         player = nil
         playerItem = nil
-        status = .stopped
+        currentURL = nil
+        if !keepStatus { status = .stopped }
         currentTime = 0
         duration = 0
         isABLooping = false
@@ -292,12 +288,12 @@ final class AudioEngine: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    /// 跳到秒数
     func seek(to seconds: TimeInterval) {
-        guard let player, duration > 0 else { return }
-        let clamped = min(max(seconds, 0), duration)
-        let time = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        guard let player else { return }
+        let upper = duration > 0 ? duration : seconds
+        let clamped = min(max(seconds, 0), upper)
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
         updateNowPlaying()
     }
@@ -306,17 +302,14 @@ final class AudioEngine: ObservableObject {
         seek(to: currentTime + seconds)
     }
 
-    /// 跳到比例位置（0-1）
     func jumpToRatio(_ ratio: Double) {
         guard duration > 0 else { return }
         seek(to: min(max(ratio, 0), 1) * duration)
     }
 
-    // MARK: - 倍速（变速不变调）
-
     func setRate(_ newRate: Float) {
         rate = newRate
-        if player?.timeControlStatus == .playing { player?.rate = newRate }
+        if status == .playing { player?.rate = newRate }
         updateNowPlaying()
     }
 
@@ -325,13 +318,13 @@ final class AudioEngine: ObservableObject {
     func setA() {
         aRatio = duration > 0 ? currentTime / duration : 0
         if let b = bRatio, let a = aRatio, b <= a { bRatio = nil }
-        refreshLoop()
+        isABLooping = (aRatio != nil && bRatio != nil)
     }
 
     func setB() {
         bRatio = duration > 0 ? currentTime / duration : 1
         if let a = aRatio, let b = bRatio, b <= a { aRatio = nil }
-        refreshLoop()
+        isABLooping = (aRatio != nil && bRatio != nil)
     }
 
     func clearAB() {
@@ -340,8 +333,43 @@ final class AudioEngine: ObservableObject {
         isABLooping = false
     }
 
-    private func refreshLoop() {
-        isABLooping = (aRatio != nil && bRatio != nil)
+    // MARK: - 打断 / 拔耳机
+
+    private func observeInterruptions() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self,
+                      let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                switch type {
+                case .began:
+                    self.pause()
+                case .ended:
+                    let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
+                        .map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
+                    if options.contains(.shouldResume) { self.resume() }
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self,
+                      let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                if reason == .oldDeviceUnavailable { self.pause() }
+            }
+        }
     }
 
     // MARK: - 锁屏 / 后台控制
@@ -381,12 +409,13 @@ final class AudioEngine: ObservableObject {
     }
 
     private func updateNowPlaying() {
-        let info: [String: Any] = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: currentTrackTitle,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: Double(rate)
+            MPNowPlayingInfoPropertyPlaybackRate: status == .playing ? Double(rate) : 0
         ]
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

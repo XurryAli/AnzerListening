@@ -3,12 +3,10 @@ import SwiftData
 
 struct PlayerView: View {
     @EnvironmentObject var app: AppState
-    /// 直接观察播放器：进度、状态、缓冲都会实时刷新
     @ObservedObject var audio: AudioEngine
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Query private var settingsQuery: [Settings]
-    @State private var seekLocked = true
     @State private var showSleepTimer = false
     @State private var showQueue = false
 
@@ -21,311 +19,357 @@ struct PlayerView: View {
         return index + 1
     }
     private var queueTracks: [Track] { app.playQueue.compactMap { app.track(byID: $0) } }
+    private var hasFailure: Bool { !app.playFailure.isEmpty || !audio.errorMessage.isEmpty }
+    private var failureText: String { app.playFailure.isEmpty ? audio.errorMessage : app.playFailure }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Palette.appBg.ignoresSafeArea()
-                VStack(spacing: isPad ? 16 : 12) {
-                    header
-                    cover
-                    titleBlock
-                    if !audio.isLoading && audio.duration == 0 {
-                        failedBanner
-                    }
-                    planStrip
-                    seekBar
-                    controls
-                    tools
-                    if audio.isABLooping { abBar }
-                    Spacer(minLength: 8)
-                    hint
-                }
-                .padding(.horizontal, isPad ? 40 : 22)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
-                .frame(maxWidth: isPad ? 620 : .infinity)
-                .frame(maxWidth: .infinity)
+        ZStack {
+            Palette.appBg.ignoresSafeArea()
+
+            VStack(spacing: isPad ? 18 : 14) {
+                header
+                cover
+                titleBlock
+                seekBar
+                controls
+                tools
+                if hasFailure { failureCard }
+                Spacer(minLength: 0)
             }
-            .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
-            .sheet(isPresented: $showQueue) { queueSheet }
+            .padding(.horizontal, isPad ? 44 : 24)
+            .padding(.top, 6)
+            .padding(.bottom, 18)
+            .frame(maxWidth: isPad ? 560 : .infinity)
+            .frame(maxWidth: .infinity)
         }
+        .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
+        .sheet(isPresented: $showQueue) { queueSheet }
     }
 
-    private var planStrip: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "list.bullet.rectangle").font(.system(size: 12, weight: .bold))
-            FitText(text: app.playQueueName.isEmpty ? "当前播放" : app.playQueueName,
-                    font: .system(size: 12, weight: .bold), lines: 1)
-            Spacer(minLength: 6)
-            FitText(text: "第 \(queueIndex) / \(queueCount) 首",
-                    font: .system(size: 11, weight: .semibold), color: Palette.primary, monospaced: true)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
+    // MARK: - 头部
 
     private var header: some View {
         HStack {
             Button { dismiss() } label: {
-                BareIcon(symbol: "chevron.down", size: 20)
-                    .frame(width: 40, height: 40)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                    .frame(width: 38, height: 38)
                     .background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .clipShape(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起播放页")
+
             Spacer()
-            FitText(text: "正在播放", font: .system(size: 13, weight: .bold))
+
+            FitText(text: "正在播放", font: .system(size: 13, weight: .semibold),
+                    color: Palette.textSub, lines: 1)
+
             Spacer()
+
             Button { showQueue = true } label: {
-                BareIcon(symbol: "list.bullet", size: 18)
-                    .frame(width: 40, height: 40)
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                    .frame(width: 38, height: 38)
                     .background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .clipShape(Circle())
             }
-            Button { showSleepTimer = true } label: {
-                BareIcon(symbol: "moon", size: 18)
-                    .frame(width: 40, height: 40)
-                    .background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("播放列表")
         }
     }
+
+    // MARK: - 封面（准备中显示下载进度）
 
     private var cover: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(LinearGradient(colors: [Color(hex: "A8E6CF"), Color(hex: "FFD3B6"), Color(hex: "FFAAA5")],
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LinearGradient(colors: [Palette.primaryLight, Color(hex: "FDE9E2")],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-            if audio.isLoading {
+
+            if app.preparing {
                 VStack(spacing: 12) {
-                    ProgressView().scaleEffect(1.3).tint(Palette.primaryDark)
-                    FitText(text: "正在连接音频…", font: .system(size: 13, weight: .semibold),
+                    ProgressView(value: app.downloadProgress)
+                        .progressViewStyle(.linear)
+                        .tint(Palette.primary)
+                        .frame(width: 160)
+                    FitText(text: "正在缓存音频 \(Int(app.downloadProgress * 100))%",
+                            font: .system(size: 12, weight: .semibold), color: Palette.primaryDark,
+                            lines: 1, alignment: .center)
+                    FitText(text: "首次播放需要先下载，之后秒开",
+                            font: .system(size: 10), color: Palette.textSub, lines: 1, alignment: .center)
+                }
+            } else if hasFailure {
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 28, weight: .medium))
+                        .foregroundStyle(Palette.primary)
+                    FitText(text: "音频没能加载", font: .system(size: 12, weight: .semibold),
                             color: Palette.primaryDark, lines: 1, alignment: .center)
-                    FitText(text: "首次播放会在线上边下边播，稍等几秒", font: .system(size: 11),
-                            color: Palette.primaryDark.opacity(0.75), lines: 2, alignment: .center)
                 }
             } else {
-                Text("🎧").font(.system(size: 72))
+                Image(systemName: "headphones")
+                    .font(.system(size: 54, weight: .light))
+                    .foregroundStyle(Palette.primary.opacity(0.55))
             }
         }
-        .frame(height: isPad ? 200 : 180)
+        .frame(height: isPad ? 230 : 200)
         .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .shadow(color: Color.black.opacity(0.07), radius: 12, x: 0, y: 5)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.translation.height > 110 { dismiss() }
+                }
+        )
     }
 
-    private var failedBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12))
-                .foregroundStyle(Color.orange)
-            FitText(text: audio.errorMessage.isEmpty ? "音频还没准备好" : audio.errorMessage,
-                    font: .system(size: 11), color: Palette.textSub, lines: 2)
-            Spacer(minLength: 4)
-            Button {
-                guard let id = app.currentTrackID else { return }
-                Task { await app.play(trackID: id, queue: app.playQueue, queueName: app.playQueueName) }
-            } label: {
-                FitText(text: "重试", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Palette.primary)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Palette.primaryLight)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
+    // MARK: - 标题
 
     private var titleBlock: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 4) {
             FitText(text: audio.currentTrackTitle.isEmpty ? "—" : audio.currentTrackTitle,
-                    font: .system(size: 20, weight: .heavy), lines: 2, alignment: .center)
-            FitText(text: queueCount > 0
-                    ? "第 \(queueIndex) / \(queueCount) 首 · 倍速 \(String(format: "%.1f", audio.rate))× · 变速不变调"
-                    : "倍速 \(String(format: "%.1f", audio.rate))× · 变速不变调",
-                    font: .system(size: 12), color: Palette.textSub, lines: 1, alignment: .center)
+                    font: .system(size: 19, weight: .bold), lines: 2, alignment: .center)
+            FitText(text: subtitleText,
+                    font: .system(size: 11), color: Palette.textSub, lines: 1, alignment: .center)
         }
     }
+
+    private var subtitleText: String {
+        var parts: [String] = []
+        if !app.playQueueName.isEmpty { parts.append(app.playQueueName) }
+        if queueCount > 0 { parts.append("第 \(max(queueIndex, 1)) / \(queueCount) 首") }
+        parts.append("倍速 \(String(format: "%.1f", audio.rate))×")
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - 进度
 
     private var seekBar: some View {
-        VStack(spacing: 6) {
-            GeometryReader { g in
+        VStack(spacing: 5) {
+            GeometryReader { geo in
                 let ratio = audio.duration > 0 ? CGFloat(audio.currentTime / audio.duration) : 0
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.line).frame(height: 14)
-                    Capsule().fill(Palette.primary).frame(width: g.size.width * ratio, height: 14)
+                    Capsule().fill(Palette.line).frame(height: 5)
+                    Capsule().fill(Palette.primary)
+                        .frame(width: max(geo.size.width * ratio, 0), height: 5)
                     Circle().fill(.white)
-                        .frame(width: 22, height: 22)
-                        .overlay(Circle().stroke(Palette.primary, lineWidth: 4))
-                        .offset(x: g.size.width * ratio - 11)
+                        .frame(width: 14, height: 14)
+                        .overlay(Circle().stroke(Palette.primary, lineWidth: 2))
+                        .offset(x: max(geo.size.width * ratio - 7, 0))
+                        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
                 }
+                .frame(height: 20)
                 .contentShape(Rectangle())
                 .onTapGesture { location in
-                    guard !seekLocked, audio.duration > 0 else { return }
-                    let r = Double(location.x / g.size.width)
-                    audio.seek(to: r * audio.duration)
+                    guard audio.duration > 0 else { return }
+                    audio.seek(to: Double(location.x / geo.size.width) * audio.duration)
                 }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard audio.duration > 0 else { return }
+                            let x = min(max(value.location.x, 0), geo.size.width)
+                            audio.seek(to: Double(x / geo.size.width) * audio.duration)
+                        }
+                )
             }
-            .frame(height: 22)
+            .frame(height: 20)
+
             HStack {
-                FitText(text: DateUtil.timeString(audio.currentTime), font: .system(size: 11),
+                FitText(text: DateUtil.timeString(audio.currentTime), font: .system(size: 10),
                         color: Palette.textSub, monospaced: true)
                 Spacer()
-                FitText(text: DateUtil.timeString(audio.duration), font: .system(size: 11),
-                        color: Palette.textSub, monospaced: true)
+                FitText(text: audio.duration > 0 ? DateUtil.timeString(audio.duration) : "--:--",
+                        font: .system(size: 10), color: Palette.textSub, monospaced: true)
             }
         }
     }
 
+    // MARK: - 主控
+
     private var controls: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: isPad ? 28 : 22) {
             Button { app.playPrevious() } label: {
-                BareIcon(symbol: "backward.fill", size: 20)
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(Palette.text)
             }
-            .accessibilityLabel("上一首")
+            .buttonStyle(.plain)
+
             Button { audio.skip(seconds: -15) } label: {
-                BareIcon(symbol: "gobackward.15", size: 24)
+                Image(systemName: "gobackward.15")
+                    .font(.system(size: 23, weight: .regular))
+                    .foregroundStyle(Palette.text)
             }
-            Button { audio.toggle() } label: {
+            .buttonStyle(.plain)
+
+            Button {
+                if app.preparing { return }
+                if hasFailure { retry() } else { audio.toggle() }
+            } label: {
                 ZStack {
                     Circle().fill(Palette.primary)
-                    Image(systemName: audio.status == .playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 30, weight: .bold))
-                        .foregroundStyle(.white)
+                    if app.preparing {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: hasFailure ? "arrow.clockwise"
+                              : (audio.status == .playing ? "pause.fill" : "play.fill"))
+                            .font(.system(size: 27, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
                 }
+                .frame(width: 72, height: 72)
             }
-            .frame(width: Metrics.playerPlay, height: Metrics.playerPlay)
-            .fixedSize()
             .buttonStyle(.plain)
-            .accessibilityLabel(audio.status == .playing ? "暂停" : "播放")
+            .shadow(color: Palette.primary.opacity(0.25), radius: 10, y: 4)
+
             Button { audio.skip(seconds: 15) } label: {
-                BareIcon(symbol: "goforward.15", size: 24)
+                Image(systemName: "goforward.15")
+                    .font(.system(size: 23, weight: .regular))
+                    .foregroundStyle(Palette.text)
             }
+            .buttonStyle(.plain)
+
             Button { app.playNext() } label: {
-                BareIcon(symbol: "forward.fill", size: 20)
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(Palette.text)
             }
-            .accessibilityLabel("下一首")
+            .buttonStyle(.plain)
         }
+        .padding(.top, 2)
     }
+
+    // MARK: - 工具
 
     private var tools: some View {
         HStack(spacing: 10) {
-            // 倍速
             Menu {
-                ForEach(rates, id: \.self) { r in
+                ForEach(rates, id: \.self) { value in
                     Button {
-                        audio.setRate(Float(r))
+                        audio.setRate(Float(value))
                     } label: {
                         HStack {
-                            Text(String(format: "%.1f×", r))
-                            if abs(Double(audio.rate) - r) < 0.01 {
-                                Image(systemName: "checkmark")
-                            }
+                            Text(String(format: "%.1f×", value))
+                            if abs(Double(audio.rate) - value) < 0.01 { Image(systemName: "checkmark") }
                         }
                     }
                 }
             } label: {
-                VStack(spacing: 2) {
-                    FitText(text: String(format: "%.1f×", audio.rate),
-                            font: .system(size: 15, weight: .heavy), lines: 1)
-                    FitText(text: "倍速", font: .system(size: 11), color: Palette.textSub, lines: 1)
-                }
-                .frame(maxWidth: .infinity, minHeight: 58)
-                .background(Palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                toolCell(title: String(format: "%.1f×", audio.rate), caption: "倍速",
+                         active: abs(audio.rate - 1) > 0.01)
             }
 
-            // AB 复读
             Button {
                 if audio.aRatio == nil { audio.setA() }
                 else if audio.bRatio == nil { audio.setB() }
                 else { audio.clearAB() }
             } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: "repeat").font(.system(size: 15, weight: .bold))
-                    FitText(text: audio.isABLooping ? "复读中" : "A⇄B 复读",
-                            font: .system(size: 11), color: Palette.textSub, lines: 1)
-                }
-                .frame(maxWidth: .infinity, minHeight: 58)
-                .background(audio.isABLooping ? Palette.mintLight : Palette.surface)
-                .foregroundStyle(audio.isABLooping ? Palette.mintDark : Palette.text)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                toolCell(title: audio.isABLooping ? "复读中" : "A⇄B", caption: "复读",
+                         active: audio.isABLooping, symbol: "repeat")
             }
+            .buttonStyle(.plain)
 
-            // 定时
             Button { showSleepTimer = true } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: "moon").font(.system(size: 15, weight: .bold))
-                    FitText(text: "定时", font: .system(size: 11), color: Palette.textSub, lines: 1)
-                }
-                .frame(maxWidth: .infinity, minHeight: 58)
-                .background(Palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                toolCell(title: "定时", caption: "到时暂停", active: false, symbol: "moon")
             }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
-    private var abBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "repeat.circle.fill").font(.system(size: 14))
-            FitText(text: "复读中 · \(DateUtil.timeString((audio.aRatio ?? 0) * audio.duration)) → \(DateUtil.timeString((audio.bRatio ?? 1) * audio.duration))",
-                    font: .system(size: 12, weight: .bold), lines: 1, minScale: 0.85, monospaced: true)
-            Spacer(minLength: 4)
-            Button("设 A") { audio.setA() }.font(.system(size: 11, weight: .bold))
-            Button("设 B") { audio.setB() }.font(.system(size: 11, weight: .bold))
-            Button("清除") { audio.clearAB() }.font(.system(size: 11, weight: .bold))
+    private func toolCell(title: String, caption: String, active: Bool, symbol: String? = nil) -> some View {
+        VStack(spacing: 3) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(active ? Palette.primary : Palette.text)
+            }
+            FitText(text: title, font: .system(size: 13, weight: .bold),
+                    color: active ? Palette.primary : Palette.text, lines: 1, alignment: .center)
+            FitText(text: caption, font: .system(size: 10), color: Palette.textSub,
+                    lines: 1, alignment: .center)
         }
-        .foregroundStyle(Palette.mintDark)
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(Palette.mintLight)
+        .frame(maxWidth: .infinity, minHeight: symbol == nil ? 52 : 62)
+        .background(active ? Palette.primaryLight : Palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private var hint: some View {
-        Button {
-            seekLocked.toggle()
-            app.toast(seekLocked ? "进度条已锁定" : "进度条已解锁，可以拖动了")
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: seekLocked ? "lock.fill" : "lock.open.fill")
-                    .font(.system(size: 10))
-                FitText(text: seekLocked ? "轻点进度条跳转 · 长按解锁拖动" : "进度条已解锁 · 点按跳转",
-                        font: .system(size: 11), color: Palette.textSub, lines: 1)
+    // MARK: - 失败提示
+
+    private var failureCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 12, weight: .semibold))
+                FitText(text: failureText, font: .system(size: 11.5), color: Palette.text, lines: 3)
+                Spacer(minLength: 4)
+            }
+            HStack(spacing: 8) {
+                Button { retry() } label: {
+                    FitText(text: "重新加载", font: .system(size: 11, weight: .bold),
+                            color: .white, lines: 1)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Palette.primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                FitText(text: "首次播放需先下载整首音频，请保持网络畅通",
+                        font: .system(size: 10), color: Palette.textSub, lines: 2)
             }
         }
-        .buttonStyle(.plain)
+        .padding(12)
+        .background(Palette.primaryLight)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
+
+    private func retry() {
+        guard let id = app.currentTrackID else { return }
+        app.playFailure = ""
+        audio.errorMessage = ""
+        Task { await app.play(trackID: id, queue: app.playQueue, queueName: app.playQueueName) }
+    }
+
+    // MARK: - 播放列表
 
     private var queueSheet: some View {
         NavigationStack {
             List {
                 ForEach(Array(queueTracks.enumerated()), id: \.element.id) { index, track in
                     HStack(spacing: 10) {
-                        Text("\(index + 1)").font(.system(size: 12, weight: .heavy)).foregroundStyle(Palette.textSub)
-                            .frame(width: 22)
+                        Text("\(index + 1)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.textSub)
+                            .frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
-                            FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
-                            FitText(text: track.album ?? "音频", font: .system(size: 11), color: Palette.textSub)
+                            FitText(text: track.title, font: .system(size: 13, weight: .medium), lines: 1)
+                            FitText(text: track.album ?? "音频", font: .system(size: 10),
+                                    color: Palette.textSub, lines: 1)
                         }
                         Spacer(minLength: 4)
                         if app.currentTrackID == track.id {
-                            StateTag(kind: .done)
+                            Image(systemName: "waveform")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(Palette.primary)
                         }
-                        Button {
-                            Task { await app.play(track: track, queue: app.playQueue, queueName: app.playQueueName) }
-                        } label: {
-                            Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        let ids = app.playQueue
+                        let name = app.playQueueName
+                        showQueue = false
+                        Task {
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            await app.play(track: track, queue: ids, queueName: name)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("当前队列")
+            .listStyle(.plain)
+            .navigationTitle("播放列表")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -336,11 +380,12 @@ struct PlayerView: View {
         .presentationDetents([.medium, .large])
     }
 
-    // MARK: 睡眠定时
+    // MARK: - 睡眠定时
+
     private var sleepTimerSheet: some View {
-        VStack(spacing: 16) {
-            FitText(text: "睡眠定时", font: .system(size: 20, weight: .heavy))
-            FitText(text: "到时间后自动暂停，不会自动开始播放", font: .system(size: 13), color: Palette.textSub)
+        VStack(spacing: 14) {
+            FitText(text: "睡眠定时", font: .system(size: 18, weight: .bold))
+            FitText(text: "到时间后自动暂停", font: .system(size: 12), color: Palette.textSub)
             ForEach([15, 30, 45, 60], id: \.self) { minutes in
                 Button {
                     scheduleSleep(minutes: minutes)
@@ -348,23 +393,20 @@ struct PlayerView: View {
                     app.toast("已设置 \(minutes) 分钟后暂停")
                 } label: {
                     HStack {
-                        Image(systemName: "moon.fill").foregroundStyle(Palette.purple)
-                        FitText(text: "\(minutes) 分钟", font: .system(size: 15, weight: .semibold))
+                        Image(systemName: "moon").foregroundStyle(Palette.primary)
+                        FitText(text: "\(minutes) 分钟", font: .system(size: 14, weight: .medium))
                         Spacer()
                     }
-                    .padding(14).background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(12)
+                    .background(Palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
-            Button("取消定时") {
-                showSleepTimer = false
-                app.toast("已取消定时")
-            }
-            .foregroundStyle(Palette.textSub)
             Spacer()
         }
-        .padding(22)
+        .padding(20)
+        .background(Palette.appBg)
         .presentationDetents([.medium])
     }
 

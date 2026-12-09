@@ -102,6 +102,12 @@ final class AppState: ObservableObject {
     @Published var parentalGatePassed = false
     @Published var dailyListenedSeconds: TimeInterval = 0
     @Published var toastMessage: String?
+    /// 正在准备音频（取地址 / 下载）
+    @Published var preparing = false
+    /// 0...1 下载进度，仅在 preparing 时有意义
+    @Published var downloadProgress: Double = 0
+    /// 播放失败时的中文原因（播放页展示）
+    @Published var playFailure = ""
 
     private var context: ModelContext?
     private var saveCache: [UUID: Date] = [:]
@@ -110,9 +116,12 @@ final class AppState: ObservableObject {
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
 
-    /// 播放 tab 已移除：首页 / 计划 / 资源 / 成绩 / 我的
+    /// 本地音频缓存（下载 + 已下载管理）
+    let cache = AudioCache.shared
+
+    /// 底部导航：首页 / 资源 / 我的（计划与成绩不再占 Tab）
     enum Tab: Int, Identifiable {
-        case home, plan, resource, stats, settings
+        case home, resource, settings
         var id: Int { rawValue }
     }
 
@@ -136,10 +145,23 @@ final class AppState: ObservableObject {
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
         }
-        // 失败兜底交给 play(trackID:) 的三级策略，这里只提示
+        // 播放器报错：提示 + 把可疑的本地文件清掉，下次重试会重新下载
         audio.onPlaybackError = { [weak self] message in
-            Task { @MainActor in self?.toast("播放失败：\(message)") }
+            Task { @MainActor in
+                self?.toast("播放失败：\(message)")
+                self?.invalidateCurrentCache()
+            }
         }
+    }
+
+    /// 本地文件损坏时清掉缓存，避免一直重试同一个坏文件
+    private func invalidateCurrentCache() {
+        guard let id = currentTrackID,
+              let track = self.track(byID: id),
+              let name = track.localFileName else { return }
+        cache.remove(fileName: name)
+        track.localFileName = nil
+        try? context?.save()
     }
 
     // MARK: - 基础查询
@@ -901,12 +923,11 @@ final class AppState: ObservableObject {
 
     // MARK: - 播放控制
 
-    /// 正式播放（三级策略）：
-    /// 1. 有本地文件直接播本地
-    /// 2. 否则取百度 dlink → 跟随 302 拿到 CDN 直链直接播；不行再用 header 注入 loader
-    /// 3. 仍然播不了 → 自动转存到本地再播
+    /// 播放一首音频：本地已有文件直接播，没有就先下载（带进度）再播。
+    /// 不再让 AVPlayer 直连百度 dlink——302 + 鉴权 header 极易失败，表现为
+    /// "The operation could not be completed"、时长 0:00、完全没声音。
     func play(track: Track, queue: [UUID]? = nil, queueName: String = "") async {
-        await play(trackID: track.id, queue: queue, queueName: queueName, allowFallback: true)
+        await play(trackID: track.id, queue: queue, queueName: queueName)
     }
 
     func play(trackID: UUID, queue: [UUID]? = nil, queueName: String = "", allowFallback: Bool = true) async {
@@ -920,8 +941,6 @@ final class AppState: ObservableObject {
         }
 
         let title = track.title
-        let localName = track.localFileName
-        let fsID = track.fsID
 
         let stateDesc = FetchDescriptor<PlaybackState>(predicate: #Predicate { $0.trackID == trackID })
         let saved = (try? context.fetch(stateDesc))?.first
@@ -934,38 +953,20 @@ final class AppState: ObservableObject {
         lastProgress[trackID] = resume
         pendingSeconds[trackID] = 0
         audio.currentTrackTitle = title
-        showingPlayer = true          // 立刻进播放页，任何情况下都有反馈
+        audio.errorMessage = ""
         audio.isLoading = true
+        showingPlayer = true          // 立刻进播放页，任何情况下都有反馈
+        preparing = true
+        playFailure = ""
+        downloadProgress = 0
 
-        var candidates: [URL] = []
-        if let localName,
-           let localURL = NetdiskService.localURL(fileName: localName),
-           FileManager.default.fileExists(atPath: localURL.path) {
-            candidates.append(localURL)
-        }
-
-        if candidates.isEmpty {
-            guard let fsID, !fsID.isEmpty else {
-                audio.isLoading = false
-                toast("这首音频缺少网盘标识，请从资源库重新添加")
-                return
+        do {
+            let url = try await localFileURL(trackID: trackID) { [weak self] value in
+                self?.downloadProgress = value
             }
-            do {
-                let dlink = try await netdisk.downloadLink(fsID: fsID)
-                let final = await netdisk.resolvePlayableURL(dlink)
-                if final.absoluteString != dlink.absoluteString { candidates.append(final) }
-                candidates.append(dlink)
-            } catch {
-                audio.isLoading = false
-                toast("获取播放地址失败：\(error.localizedDescription)")
-                if allowFallback { await downloadAndPlay(trackID: trackID) }
-                return
-            }
-        }
-
-        for url in candidates {
-            let ok = await audio.loadAndWait(
-                url: url,
+            preparing = false
+            audio.play(
+                fileURL: url,
                 title: title,
                 resumeAt: resume,
                 rate: savedRate,
@@ -978,15 +979,86 @@ final class AppState: ObservableObject {
                     Task { @MainActor in self?.handleCompletion(trackID: trackID) }
                 }
             )
-            if ok { return }
-        }
-
-        if allowFallback {
-            await downloadAndPlay(trackID: trackID)
-        } else {
+            prefetchNext(after: trackID)
+        } catch {
+            preparing = false
+            let message = Self.friendlyMessage(error)
+            playFailure = message
+            audio.errorMessage = message
             audio.isLoading = false
-            toast("这首音频暂时播不了，检查网络后再试")
+            audio.status = .stopped
+            toast(message)
         }
+    }
+
+    /// 本地可播放文件：命中缓存直接返回；否则下载（进度 0...1）。
+    func localFileURL(trackID: UUID, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
+        guard let track = self.track(byID: trackID) else {
+            throw NetdiskError.api("音频记录不存在")
+        }
+        if let name = track.localFileName, let cached = cache.cachedURL(fileName: name) {
+            return cached
+        }
+        guard let fsID = track.fsID, !fsID.isEmpty else {
+            throw NetdiskError.api("缺少网盘标识，请从资源库重新添加")
+        }
+        let fileName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
+        let netdisk = self.netdisk
+        let url = try await cache.ensureLocal(
+            key: trackID.uuidString,
+            fileName: fileName,
+            remoteURL: { try await netdisk.downloadLink(fsID: fsID) },
+            onProgress: onProgress
+        )
+        if let fresh = self.track(byID: trackID) {
+            fresh.localFileName = "Audio/" + fileName
+            try? context?.save()
+        }
+        return url
+    }
+
+    /// 资源库试听用：把网盘文件落到本地再播，行为和正式播放一致。
+    func localFileURL(forFile file: NetdiskFile, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
+        let fileName = AudioCache.fileName(for: file.name, remotePath: file.path)
+        let netdisk = self.netdisk
+        let url = try await cache.ensureLocal(
+            key: "preview-\(file.id)",
+            fileName: fileName,
+            remoteURL: { try await netdisk.downloadLink(fsID: file.id) },
+            onProgress: onProgress
+        )
+        let track = self.track(for: file)
+        track.localFileName = "Audio/" + fileName
+        try? context?.save()
+        return url
+    }
+
+    /// 后台预取下一首，熏听切歌不用等
+    private func prefetchNext(after trackID: UUID) {
+        guard let index = playQueue.firstIndex(of: trackID), index + 1 < playQueue.count else { return }
+        let next = playQueue[index + 1]
+        guard let track = self.track(byID: next) else { return }
+        if let name = track.localFileName, cache.cachedURL(fileName: name) != nil { return }
+        guard track.fsID?.isEmpty == false else { return }
+        guard !cache.isDownloading(next.uuidString) else { return }
+        Task { @MainActor in _ = try? await self.localFileURL(trackID: next) }
+    }
+
+    /// 把底层错误翻成家长看得懂的中文
+    static func friendlyMessage(_ error: Error) -> String {
+        if let localized = error as? LocalizedError, let description = localized.errorDescription {
+            return description
+        }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorNotConnectedToInternet: return "网络未连接"
+            case NSURLErrorTimedOut: return "下载超时，请检查网络后重试"
+            case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost: return "连接网盘失败"
+            default: return "网络错误（\(ns.code)）"
+            }
+        }
+        return "播放失败：\(ns.localizedDescription)"
     }
 
     /// 从听单播放
@@ -1011,36 +1083,6 @@ final class AppState: ObservableObject {
 
     func playToday(startingAt track: Track? = nil) async {
         await playDay(startingAt: track?.id, date: Date(), queueName: "今日任务")
-    }
-
-    /// 在线播放失败后的兜底：先下载到本地，再重新加载播放。
-    private func downloadAndPlay(trackID: UUID) async {
-        guard let track = self.track(byID: trackID),
-              let fsID = track.fsID, !fsID.isEmpty else {
-            audio.isLoading = false
-            return
-        }
-        toast("正在转存到本地，请稍候…")
-        let file = NetdiskFile(
-            id: fsID,
-            name: track.title,
-            path: track.remotePath,
-            isDir: false,
-            size: track.fileSize,
-            blockDuration: Int(track.duration)
-        )
-        do {
-            let name = try await netdisk.downloadToLocal(file: file)
-            if let fresh = self.track(byID: trackID) {
-                fresh.localFileName = name
-                try? context?.save()
-            }
-            await play(trackID: trackID, queue: playQueue, queueName: playQueueName, allowFallback: false)
-            toast("已改为本地播放")
-        } catch {
-            audio.isLoading = false
-            toast("下载失败：\(error.localizedDescription)")
-        }
     }
 
     func playNext() {
@@ -1129,10 +1171,31 @@ final class AppState: ObservableObject {
         toast("已删除本地文件")
     }
 
+    // MARK: - 成就
+
+    /// 连续熏听天数（今天没听也算断，从昨天往回数）
+    var listeningStreak: Int {
+        guard let context else { return 0 }
+        let events = (try? context.fetch(FetchDescriptor<PlayEvent>())) ?? []
+        guard !events.isEmpty else { return 0 }
+        var keys = Set(events.map { DateUtil.key($0.startAt) })
+        let todayKey = DateUtil.key(Date())
+        var cursor = Date()
+        if !keys.contains(todayKey) {
+            cursor = DateUtil.addingDays(-1, to: cursor)
+            keys.remove(todayKey)
+        }
+        var count = 0
+        while keys.contains(DateUtil.key(cursor)) {
+            count += 1
+            cursor = DateUtil.addingDays(-1, to: cursor)
+        }
+        return count
+    }
+
     // MARK: - 提示
 
-    func toast(_ message: String) {
-        toastMessage = message
+    func toast(_ message: String) {        toastMessage = message
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             if toastMessage == message { toastMessage = nil }
