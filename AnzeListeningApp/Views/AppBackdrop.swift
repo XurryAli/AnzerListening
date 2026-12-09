@@ -71,34 +71,37 @@ struct AppBackdrop: View {
     // MARK: 太阳 / 月亮
 
     private func sunOrMoon(width w: CGFloat, height h: CGFloat) -> some View {
-        let size = min(max(w * 0.20, 62), 108)
+        // 放在右上角外面一点点：只露出小半个圆 + 一圈光晕，
+        // 既不抢标题和两个图标按钮的位置，又能看出"天光"。
+        let disc = min(max(w * 0.155, 44), 62)
+        let center = CGPoint(x: w * 0.91, y: disc * 0.62)
+
         return ZStack {
             Circle()
                 .fill(RadialGradient(
-                    colors: [isDark ? Color(hex: "FFF6D6").opacity(0.22) : Palette.sun.opacity(0.30),
+                    colors: [isDark ? Color(hex: "FFF6D6").opacity(0.20) : Palette.sun.opacity(0.34),
                              Color.clear],
-                    center: .center, startRadius: size * 0.30, endRadius: size * 1.35))
-                .frame(width: size * 2.1, height: size * 2.1)
+                    center: .center, startRadius: disc * 0.4, endRadius: disc * 1.9))
+                .frame(width: disc * 3.8, height: disc * 3.8)
 
             if isDark {
                 // 月亮：圆 + 咬掉一块（不用图片）
                 Circle()
-                    .fill(Color(hex: "FFF3D0").opacity(0.90))
-                    .frame(width: size * 0.62, height: size * 0.62)
+                    .fill(Color(hex: "FFF3D0").opacity(0.92))
+                    .frame(width: disc, height: disc)
                     .overlay {
                         Circle()
                             .fill(Color(hex: "14161B"))
-                            .frame(width: size * 0.58, height: size * 0.58)
-                            .offset(x: -size * 0.20, y: -size * 0.05)
+                            .frame(width: disc * 0.95, height: disc * 0.95)
+                            .offset(x: -disc * 0.34, y: -disc * 0.10)
                     }
             } else {
                 Circle()
-                    .fill(Palette.sun.opacity(0.75))
-                    .frame(width: size * 0.60, height: size * 0.60)
+                    .fill(Palette.sun.opacity(0.70))
+                    .frame(width: disc, height: disc)
             }
         }
-        // 光晕的中心放在顶部之外，太阳本体刚好落在标题栏右侧偏下一点
-        .offset(x: w * 0.35, y: -size * 0.18)
+        .position(x: center.x, y: center.y)
     }
 
     // MARK: 星点
@@ -124,12 +127,13 @@ struct AppBackdrop: View {
     // MARK: 云
 
     private func cloudLayer(width w: CGFloat, height h: CGFloat) -> some View {
+        // 云都贴着顶部走：下面是卡片区，云一旦压到卡片边缘就像"脏点"
         ZStack {
-            cloud(size: 58).position(x: w * 0.14, y: h * 0.115)
-            cloud(size: 40).position(x: w * 0.86, y: h * 0.075)
-            cloud(size: 30).position(x: w * 0.62, y: h * 0.165)
+            cloud(size: 52).position(x: w * 0.17, y: h * 0.052)
+            cloud(size: 36).position(x: w * 0.70, y: h * 0.030)
+            cloud(size: 24).position(x: w * 0.42, y: h * 0.088)
         }
-        .opacity(isDark ? 0.35 : 1)
+        .opacity(isDark ? 0.38 : 1)
     }
 
     private func cloud(size s: CGFloat) -> some View {
@@ -157,30 +161,29 @@ struct AppBackdrop: View {
     // MARK: 山丘
 
     private func hills(width w: CGFloat, height h: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-
+        // 用「底部对齐 + 往下溢出」来画：每层只露出顶部那道弧线，
+        // 三层叠起来就是远近分明的山峦，且永远贴在屏幕最下方。
+        ZStack(alignment: .bottom) {
             // 远山：偏蓝，最淡
             Ellipse()
-                .fill(isDark ? Color(hex: "22303F").opacity(0.85) : Palette.sky.opacity(0.10))
-                .frame(width: w * 1.9, height: h * 0.34)
-                .offset(y: h * 0.10)
+                .fill(isDark ? Color(hex: "22303F").opacity(0.9) : Palette.sky.opacity(0.11))
+                .frame(width: w * 2.0, height: h * 0.55)
+                .offset(y: h * 0.19)
 
             // 中山：薄荷绿
             Ellipse()
-                .fill(isDark ? Color(hex: "1B2C2A").opacity(0.85) : Palette.mint.opacity(0.13))
-                .frame(width: w * 1.7, height: h * 0.30)
-                .offset(y: h * 0.055)
+                .fill(isDark ? Color(hex: "1B2C2A").opacity(0.9) : Palette.mint.opacity(0.14))
+                .frame(width: w * 1.7, height: h * 0.45)
+                .offset(y: h * 0.14)
 
             // 近山：暖黄，压在最下面
             Ellipse()
-                .fill(isDark ? Color(hex: "181C24") : Palette.sun.opacity(0.09))
-                .frame(width: w * 2.1, height: h * 0.26)
-                .offset(y: h * 0.045)
+                .fill(isDark ? Color(hex: "181C24") : Palette.sun.opacity(0.10))
+                .frame(width: w * 2.2, height: h * 0.35)
+                .offset(y: h * 0.10)
         }
         .frame(width: w, height: h, alignment: .bottom)
-        .offset(y: h * 0.16)
-        .blur(radius: 0.4)
+        .blur(radius: 0.5)
     }
 }
 
