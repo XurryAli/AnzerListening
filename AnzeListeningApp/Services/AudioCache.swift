@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import OSLog
 
 /// 音频本地缓存。
@@ -10,21 +11,28 @@ import OSLog
 ///
 /// 所以统一策略：**先落到本地文件，再用 AVPlayer 播 file://**。
 /// 一次下载，之后秒开，还能离线熏听；下载过程有进度，不会出现"点了没反应"。
+///
+/// 关键约定（都是踩过的坑）：
+/// 1. **读缓存绝不能有副作用**。以前 `cachedFileURL` 校验不过会顺手删文件，
+///    结果"已下载的音频一点播放就被删掉重下"。现在读路径只判断、不删除。
+/// 2. **进度按文件名统一发布**。以前每个调用方各自维护进度，后加入的调用方
+///    拿不到回调，于是资源页显示 0%、播放条显示 82%，家长以为下错文件。
+/// 3. **同文件严格串行**，且**下载完成前不碰目标文件**，避免播放器正读着文件被换掉。
 @MainActor
 final class AudioCache: ObservableObject {
     static let shared = AudioCache()
 
-    /// key（一般是 trackID）→ 0...1 的下载进度
+    /// 文件名 → 0...1 的下载进度（唯一进度来源，所有页面都读这个）
     @Published private(set) var progress: [String: Double] = [:]
-    /// 当前正在下载的 key 集合，用于 UI 判断
+    /// 正在下载的文件名集合
     @Published private(set) var downloading: Set<String> = []
 
     private let logger = Logger(subsystem: "com.anze.listening", category: "cache")
 
-    /// 同一个 key 的并发下载合并成一次。
-    /// 之前没有这层：试听和「下载」按钮可能同时触发同一首音频，
-    /// 两个下载器写同一个目标文件，结果互相覆盖出半个文件——缓存"完成"了却播不了。
+    /// 同一个文件名的并发下载合并成一次。
     private var inFlight: [String: Task<URL, Error>] = [:]
+    /// 进度观察者：后加入的调用方也能收到同一个下载的进度
+    private var observers: [String: [UUID: (Double) -> Void]] = [:]
 
     // MARK: - 目录
 
@@ -50,14 +58,14 @@ final class AudioCache: ObservableObject {
         return "\(finalBase).\(safeExt)"
     }
 
-    /// 已存在的本地文件（fileName 形如 "Audio/xxx.mp3" 或 "xxx.mp3"）
-    /// 只有**真的是音频**才算命中：之前只判断大小 > 1KB，
-    /// 网盘返回的报错 HTML / JSON 也会被当成有效缓存，于是"缓存完成却播不了"。
+    // MARK: - 读缓存（无副作用）
+
+    /// 已存在的本地文件（fileName 形如 "Audio/xxx.mp3" 或 "xxx.mp3"）。
+    /// **只判断、不删除**：删文件是下载路径的事，读路径绝不改动磁盘。
     nonisolated func cachedURL(fileName: String) -> URL? {
         AudioCache.cachedFileURL(fileName: fileName)
     }
 
-    /// 静态版本：视图层不方便碰 MainActor 的 `shared`，直接用这个。
     nonisolated static func cachedFileURL(fileName: String) -> URL? {
         let name = (fileName as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
@@ -65,26 +73,18 @@ final class AudioCache: ObservableObject {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        guard size > 2048 else {
-            // 太小说明是失败产生的残片，直接清掉
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        guard looksLikeAudio(url) else {
-            // 下到的可能是网盘的错误页 / JSON，留在缓存里只会一直播不了
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
+        guard size > 2048 else { return nil }
+        guard looksLikeAudio(url) else { return nil }
         return url
     }
 
-    /// 视图层用：这份音频是否已在本地且可播放
+    /// 视图层用：这份音频是否已在本地（魔数层面）
     nonisolated static func hasCached(fileName: String?) -> Bool {
         guard let fileName, !fileName.isEmpty else { return false }
         return cachedFileURL(fileName: fileName) != nil
     }
 
-    /// 读文件头判断是不是真音频。
+    /// 读文件头判断是不是真音频（初筛，很快）。
     /// 覆盖 mp3(ID3/帧同步)、m4a/aac(ftyp)、wav(RIFF)、flac(fLaC)、ogg(OggS)。
     nonisolated static func looksLikeAudio(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
@@ -92,20 +92,29 @@ final class AudioCache: ObservableObject {
         guard let head = try? handle.read(upToCount: 12), head.count >= 4 else { return false }
         let bytes = [UInt8](head)
 
-        // ID3v2 标签：mp3 最常见
-        if bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 { return true }
-        // MPEG 帧同步：0xFF 后跟 0xE0 以上
-        if bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 { return true }
-        // ISO BMFF（m4a / aac / m4b）：第 4~7 字节是 "ftyp"
+        if bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 { return true }          // ID3v2
+        if bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 { return true }                    // MPEG 帧同步
         if bytes.count >= 8,
-           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 { return true }
-        // RIFF....WAVE
-        if bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46 { return true }
-        // fLaC
-        if bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 { return true }
-        // OggS
-        if bytes[0] == 0x4F, bytes[1] == 0x67, bytes[2] == 0x67, bytes[3] == 0x53 { return true }
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 { return true }  // ftyp
+        if bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46 { return true }  // RIFF
+        if bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 { return true }  // fLaC
+        if bytes[0] == 0x4F, bytes[1] == 0x67, bytes[2] == 0x67, bytes[3] == 0x53 { return true }  // OggS
         return false
+    }
+
+    /// 深度校验：AVFoundation 真的能读出音轨和时长吗？
+    /// 魔数只能证明"开头像音频"，截断的半截文件同样能过；
+    /// 只有这里返回 true 才允许拿去播放，否则播放器会以 -11800 直接失败。
+    nonisolated static func isPlayableAsset(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        do {
+            let tracks = try await asset.loadTracks(withMediaType: .audio)
+            guard !tracks.isEmpty else { return false }
+            let duration = try await asset.load(.duration)
+            return duration.seconds.isFinite && duration.seconds > 0
+        } catch {
+            return false
+        }
     }
 
     nonisolated func remove(fileName: String) {
@@ -114,59 +123,64 @@ final class AudioCache: ObservableObject {
         try? FileManager.default.removeItem(at: url)
     }
 
-    func progressValue(for key: String) -> Double? { progress[key] }
-    func isDownloading(_ key: String) -> Bool { downloading.contains(key) }
+    func progressValue(forFile fileName: String) -> Double? { progress[(fileName as NSString).lastPathComponent] }
+    func isDownloadingFile(_ fileName: String) -> Bool { downloading.contains((fileName as NSString).lastPathComponent) }
 
     // MARK: - 下载
 
     /// 确保本地有这份音频；没有就下载。
     /// - Parameters:
-    ///   - key: 进度标识（trackID）
-    ///   - fileName: 目标文件名（不含目录）
+    ///   - fileName: 目标文件名（不含目录）——**去重与进度都以它为 key**
     ///   - remoteURL: 延迟获取真实下载地址（dlink），只有真要下载时才会调用
-    ///   - onProgress: 0...1 进度回调（主线程）
-    /// - Returns: 本地文件 URL
+    ///   - onProgress: 0...1 进度回调（主线程）。后加入的调用方同样能收到进度。
+    /// - Returns: 本地文件 URL（已通过可播性校验）
     func ensureLocal(
-        key: String,
         fileName: String,
         remoteURL: @escaping @MainActor () async throws -> URL,
         onProgress: ((Double) -> Void)? = nil
     ) async throws -> URL {
-        if let cached = cachedURL(fileName: fileName) { return cached }
+        let name = (fileName as NSString).lastPathComponent
 
-        // 同一个文件已经在下载：直接等它，不要再开一个下载器抢写同一个文件。
-        // 按 fileName 去重（而不是 key），否则「试听」和「下载」用不同 key
-        // 仍会并发写同一个目标文件，缓存"完成"了却播不了。
-        if let running = inFlight[fileName] {
+        if let cached = cachedURL(fileName: name) { return cached }
+
+        // 登记进度观察者：不管是发起方还是后来加入的，都能拿到同一个下载的进度
+        let observerID = UUID()
+        if let onProgress { observers[name, default: [:]][observerID] = onProgress }
+        defer { observers[name]?[observerID] = nil }
+
+        if let running = inFlight[name] {
             return try await running.value
         }
 
         let task = Task<URL, Error> { @MainActor in
-            try await self.performDownload(key: key, fileName: fileName,
-                                           remoteURL: remoteURL, onProgress: onProgress)
+            try await self.performDownload(fileName: name, remoteURL: remoteURL)
         }
-        inFlight[fileName] = task
-        defer { inFlight[fileName] = nil }
+        inFlight[name] = task
+        defer { inFlight[name] = nil }
         return try await task.value
     }
 
+    private func notify(_ name: String, _ value: Double) {
+        progress[name] = value
+        for (_, callback) in observers[name] ?? [:] { callback(value) }
+    }
+
     private func performDownload(
-        key: String,
         fileName: String,
-        remoteURL: @escaping @MainActor () async throws -> URL,
-        onProgress: ((Double) -> Void)?
+        remoteURL: @escaping @MainActor () async throws -> URL
     ) async throws -> URL {
         try ensureDirectory()
-        progress[key] = 0
-        downloading.insert(key)
+        progress[fileName] = 0
+        downloading.insert(fileName)
         defer {
-            downloading.remove(key)
-            progress[key] = nil
+            downloading.remove(fileName)
+            progress[fileName] = nil
         }
 
         let remote = try await remoteURL()
         let dest = Self.directory.appendingPathComponent(fileName)
-        try? FileManager.default.removeItem(at: dest)
+        // 注意：这里**不能**预先删 dest —— 可能有播放器正读着它。
+        // 替换动作放在 FileDownloader 拿到完整临时文件之后原子完成。
 
         logger.info("开始下载：\(fileName, privacy: .public)")
 
@@ -174,13 +188,12 @@ final class AudioCache: ObservableObject {
         // 百度 CDN 对 header 敏感：官方 UA → 浏览器 UA，各试一次
         for headers in [AudioCache.panHeaders, AudioCache.browserHeaders] {
             do {
-                try await runDownload(remote: remote, dest: dest, key: key,
-                                      headers: headers, onProgress: onProgress)
-                if let url = cachedURL(fileName: fileName) {
-                    logger.info("下载完成：\(fileName, privacy: .public)")
+                try await runDownload(remote: remote, dest: dest, fileName: fileName, headers: headers)
+                if let url = cachedURL(fileName: fileName), await AudioCache.isPlayableAsset(url) {
+                    logger.info("下载完成且可播：\(fileName, privacy: .public)")
                     return url
                 }
-                // 下完了却不是音频：大概是网盘返回了错误页，换 header 再试
+                // 下完了却不是可播音频：大概是错误页或半截文件，换 header 再试
                 lastError = AudioCacheError.notAudio
                 try? FileManager.default.removeItem(at: dest)
             } catch {
@@ -205,20 +218,16 @@ final class AudioCache: ObservableObject {
     private func runDownload(
         remote: URL,
         dest: URL,
-        key: String,
-        headers: [String: String],
-        onProgress: ((Double) -> Void)?
+        fileName: String,
+        headers: [String: String]
     ) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let downloader = FileDownloader(
                 remote: remote,
                 destination: dest,
                 headers: headers,
-                onProgress: { value in
-                    Task { @MainActor in
-                        self.progress[key] = value
-                        onProgress?(value)
-                    }
+                onProgress: { [weak self] value in
+                    Task { @MainActor in self?.notify(fileName, value) }
                 },
                 completion: { result in
                     continuation.resume(with: result)
@@ -244,7 +253,7 @@ enum AudioCacheError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidFile: return "音频文件不完整，请重试"
-        case .notAudio: return "下载到的不是音频，链接可能已过期，请重新连接百度网盘后再试"
+        case .notAudio: return "下载到的不是可播放的音频，链接可能已过期，请重新连接百度网盘后再试"
         case .http(let code):
             if code == 403 { return "没有权限访问这个音频（403），请重新连接百度网盘" }
             if code == 401 { return "网盘登录已过期，请重新连接百度网盘" }
@@ -258,7 +267,7 @@ enum AudioCacheError: LocalizedError {
 ///
 /// 用系统的 download task 而不是自己拼 data task：系统负责落盘、重定向与断点，
 /// 之前手写 data task 在跨域 302 时会丢 header，表现就是"一直下载超时"。
-/// 另外在 `willPerformHTTPRedirection` 里把鉴权 header 重新注入到跳转后的请求上，
+/// 另外在 `willPerformHTTPRedirection` 里把鉴权 header 重新注入到跳转请求上，
 /// 这是百度 CDN 能真正下到文件的关键。
 final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let remote: URL
@@ -331,10 +340,23 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
                 return
             }
         }
-        try? FileManager.default.removeItem(at: destination)
+        // 先搬到同目录的临时名，再原子替换目标，避免播放器读到写了一半的文件
+        let staging = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).part")
         do {
-            try FileManager.default.moveItem(at: location, to: destination)
+            try FileManager.default.moveItem(at: location, to: staging)
         } catch {
+            finish(.failure(AudioCacheError.invalidFile))
+            return
+        }
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
+            } else {
+                try FileManager.default.moveItem(at: staging, to: destination)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
             finish(.failure(AudioCacheError.invalidFile))
             return
         }

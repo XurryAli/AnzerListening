@@ -48,7 +48,10 @@ final class AudioEngine: ObservableObject {
     var onSleepTimerFired: (() -> Void)?
     var onNextTrack: (() -> Void)?
     var onPreviousTrack: (() -> Void)?
-    var onPlaybackError: ((String) -> Void)?
+    /// 播放出错回调。第二个参数 `fileSuspect` 表示"本地文件本身可疑"，
+    /// 只有 AVFoundation 明确解码失败才为 true；加载超时**不算**文件坏了，
+    /// 否则会把一个刚下好的好文件删掉，陷入"删了重下、下完再删"的死循环。
+    var onPlaybackError: ((String, Bool) -> Void)?
 
     init() {
         configureAudioSession()
@@ -135,7 +138,7 @@ final class AudioEngine: ObservableObject {
                     self.errorMessage = message
                     self.isLoading = false
                     self.status = .stopped
-                    self.onPlaybackError?(message)
+                    self.onPlaybackError?(message, true)
                 default:
                     break
                 }
@@ -160,15 +163,16 @@ final class AudioEngine: ObservableObject {
         player.play()
         updateNowPlaying()
 
-        // 本地文件一般 0.2 秒内就绪；15 秒还没就绪基本是文件损坏
+        // 本地文件一般 0.2 秒内就绪；15 秒还没就绪就当作加载超时。
+        // 注意：**超时不代表文件坏了**，不能据此删缓存 —— 以前就是这么把好文件删掉的。
         loadGuard?.cancel()
         loadGuard = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard let self, self.isLoading else { return }
             self.isLoading = false
             self.status = .stopped
-            self.errorMessage = "这个音频文件打不开，已自动删除并重新下载"
-            self.onPlaybackError?(self.errorMessage)
+            self.errorMessage = "音频加载超时，请点「重新加载」再试一次"
+            self.onPlaybackError?(self.errorMessage, false)
         }
     }
 

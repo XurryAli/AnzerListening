@@ -14,7 +14,8 @@ struct ResourceView: View {
     @State private var selection: Set<String> = []
     @State private var showDownloads = false
     /// 正在下载的网盘文件 id → 进度
-    @State private var downloading: [String: Double] = [:]
+    /// 已废弃：进度统一由 AudioCache 按文件名发布，页面只读不写，
+    /// 这样播放条触发的下载也能在资源页看到同一个进度。
 
     private var currentPath: String {
         BaiduConfig.rootPath + (path.isEmpty ? "" : "/" + path.joined(separator: "/"))
@@ -249,7 +250,7 @@ struct ResourceView: View {
         let inPlan = local.map { app.isTrackInAnyPlan($0.id) } ?? false
         let previewing = app.preview.playingID == file.id && app.preview.isPlaying
         let preparingPreview = app.preview.preparingID == file.id
-        let progress = downloading[file.id]
+        let progress = app.downloadProgress(forFile: file)
         return HStack(spacing: 10) {
             // 播放 / 暂停（独立预览）
             Button {
@@ -387,17 +388,13 @@ struct ResourceView: View {
         var success = 0
         var failure = ""
         for file in items {
-            downloading[file.id] = 0
             do {
-                _ = try await app.localFileURL(forFile: file) { value in
-                    downloading[file.id] = value
-                }
+                _ = try await app.localFileURL(forFile: file)
                 success += 1
             } catch {
                 let message = AppState.friendlyMessage(error)
                 if failure.isEmpty { failure = "「\(file.name)」\(message)" }
             }
-            downloading[file.id] = nil
         }
         selection.removeAll()
         multiSelect = false

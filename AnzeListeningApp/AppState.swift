@@ -147,12 +147,15 @@ final class AppState: ObservableObject {
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
         }
-        // 播放器报错：提示 + 把可疑的本地文件清掉，下次重试会重新下载
-        audio.onPlaybackError = { [weak self] message in
+        // 播放器报错：提示。只有 AVFoundation 明确解码失败才认定本地文件坏了。
+        audio.onPlaybackError = { [weak self] message, fileSuspect in
             Task { @MainActor in
                 guard let self else { return }
                 self.toast("播放失败：\(message)")
-                // 本地文件坏了：删掉并自动重新下载一次，只重试一次避免死循环
+                // 加载超时（fileSuspect == false）不算文件坏，绝不能删缓存，
+                // 否则刚下好的好文件会被删掉，陷入"删了重下、下完再删"的死循环。
+                guard fileSuspect else { return }
+                // 本地文件确实坏了：删掉并自动重新下载一次，只重试一次避免死循环
                 if self.invalidateCurrentCache(), !self.didAutoRetry {
                     self.didAutoRetry = true
                     if let id = self.currentTrackID {
@@ -1034,12 +1037,16 @@ final class AppState: ObservableObject {
     }
 
     /// 本地可播放文件：命中缓存直接返回；否则下载（进度 0...1）。
+    /// 缓存命中时还会做一次 AVFoundation 深度校验：魔数像音频不代表真的能播，
+    /// 半截文件同样能过魔数检查，直接喂给播放器只会得到 -11800。
     func localFileURL(trackID: UUID, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
         guard let track = self.track(byID: trackID) else {
             throw NetdiskError.api("音频记录不存在")
         }
         if let name = track.localFileName, let cached = cache.cachedURL(fileName: name) {
-            return cached
+            if await AudioCache.isPlayableAsset(cached) { return cached }
+            // 缓存里的文件真的播不了：删掉，走下面的重新下载
+            cache.remove(fileName: name)
         }
         guard let fsID = track.fsID, !fsID.isEmpty else {
             throw NetdiskError.api("缺少网盘标识，请从资源库重新添加")
@@ -1047,7 +1054,6 @@ final class AppState: ObservableObject {
         let fileName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
         let netdisk = self.netdisk
         let url = try await cache.ensureLocal(
-            key: trackID.uuidString,
             fileName: fileName,
             remoteURL: { try await netdisk.downloadLink(fsID: fsID) },
             onProgress: onProgress
@@ -1064,7 +1070,6 @@ final class AppState: ObservableObject {
         let fileName = AudioCache.fileName(for: file.name, remotePath: file.path)
         let netdisk = self.netdisk
         let url = try await cache.ensureLocal(
-            key: "preview-\(file.id)",
             fileName: fileName,
             remoteURL: { try await netdisk.downloadLink(fsID: file.id) },
             onProgress: onProgress
@@ -1075,6 +1080,11 @@ final class AppState: ObservableObject {
         return url
     }
 
+    /// 某个网盘文件当前是否正在下载（读全局进度，和播放条共用同一个来源）
+    func downloadProgress(forFile file: NetdiskFile) -> Double? {
+        cache.progressValue(forFile: AudioCache.fileName(for: file.name, remotePath: file.path))
+    }
+
     /// 后台预取下一首，熏听切歌不用等
     private func prefetchNext(after trackID: UUID) {
         guard let index = playQueue.firstIndex(of: trackID), index + 1 < playQueue.count else { return }
@@ -1082,7 +1092,8 @@ final class AppState: ObservableObject {
         guard let track = self.track(byID: next) else { return }
         if let name = track.localFileName, cache.cachedURL(fileName: name) != nil { return }
         guard track.fsID?.isEmpty == false else { return }
-        guard !cache.isDownloading(next.uuidString) else { return }
+        let nextName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
+        guard !cache.isDownloadingFile(nextName) else { return }
         Task { @MainActor in _ = try? await self.localFileURL(trackID: next) }
     }
 
