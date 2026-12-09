@@ -81,6 +81,12 @@ jobs:
           BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
         run: |
           set -e
+          # 清掉可能粘进来的空格/换行/回车/引号（网页复制常见）
+          strip() { printf '%s' "$1" | tr -d ' \t\r\n'; }
+          BAIDU_APP_KEY="$(strip "$BAIDU_APP_KEY")"
+          BAIDU_APP_ID="$(strip "$BAIDU_APP_ID")"
+          BAIDU_SECRET_KEY="$(strip "$BAIDU_SECRET_KEY")"
+
           FILE="$GITHUB_WORKSPACE/AnzeListeningApp/Services/BaiduSecrets.swift"
           if [ -z "$BAIDU_APP_KEY" ] || [ -z "$BAIDU_APP_ID" ] || [ -z "$BAIDU_SECRET_KEY" ]; then
             echo "::warning::未设置 BAIDU_APP_KEY / BAIDU_APP_ID / BAIDU_SECRET_KEY，本次编译出的 App 无法连接百度网盘"
@@ -96,6 +102,43 @@ jobs:
             printf '}\n'
           } > "$FILE"
           echo "✓ 已注入凭证（AppKey 长度 ${#BAIDU_APP_KEY}，AppID 长度 ${#BAIDU_APP_ID}，SecretKey 长度 ${#BAIDU_SECRET_KEY}）"
+
+          # 打印指纹（sha256 前 12 位），不泄漏明文，方便与正确值比对
+          fp() { printf '%s' "$1" | sha256sum | cut -c1-12; }
+          echo "AppKey    指纹: $(fp "$BAIDU_APP_KEY")    期望 f5ebeae9fcb1（长度应 32）"
+          echo "AppID     指纹: $(fp "$BAIDU_APP_ID")    期望 110f48e6c0ce（长度应 9）"
+          echo "SecretKey 指纹: $(fp "$BAIDU_SECRET_KEY")    期望 2cfc056aafce（长度应 32）"
+
+      - name: 校验百度凭证有效性
+        env:
+          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
+          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
+        run: |
+          set -e
+          # 用假 code 打 token 接口，靠返回的错误码反推凭证是否有效：
+          #   凭证正确 → invalid_grant（只是 code 假）
+          #   凭证错误 → invalid_client
+          # 这样不用装机就能在编译日志里定位问题。
+          if [ -z "$BAIDU_APP_KEY" ] || [ -z "$BAIDU_SECRET_KEY" ]; then
+            echo "::warning::凭证为空，跳过有效性校验"
+            exit 0
+          fi
+          RESP=$(curl -s -X POST "https://openapi.baidu.com/oauth/2.0/token" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "grant_type=authorization_code" \
+            --data-urlencode "code=ci_probe_not_a_real_code" \
+            --data-urlencode "client_id=$BAIDU_APP_KEY" \
+            --data-urlencode "client_secret=$BAIDU_SECRET_KEY" \
+            --data-urlencode "redirect_uri=http://localhost:8080/callback")
+          echo "接口返回：$RESP"
+          case "$RESP" in
+            *invalid_grant*)
+              echo "::notice::✓ 百度凭证有效（AppKey / SecretKey 均被百度认可）" ;;
+            *invalid_client*)
+              echo "::error::✗ 百度凭证无效：GitHub Secrets 里的 AppKey 或 SecretKey 与百度开放平台不一致，请重新填写" ;;
+            *)
+              echo "::warning::无法判定凭证状态，返回内容见上方日志" ;;
+          esac
 
       - name: 同步 Swift 文件到 Xcode 工程
         run: python3 "$GITHUB_WORKSPACE/.github/sync_pbxproj.py" "$GITHUB_WORKSPACE"
