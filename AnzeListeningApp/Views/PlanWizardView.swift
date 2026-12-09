@@ -460,29 +460,49 @@ struct PlanWizardView: View {
                         .frame(maxWidth: .infinity, minHeight: 100)
                 } else {
                     ForEach(downloadedTracks) { track in
+                        let on = chosen.contains(track.id)
                         Button { toggleChosen(track.id) } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 12) {
+                                IconSlot(symbol: "waveform",
+                                         foreground: on ? .white : Palette.sky,
+                                         background: on ? Palette.primary : Palette.skyLight,
+                                         size: 16, slot: 38)
+                                VStack(alignment: .leading, spacing: 3) {
                                     FitText(text: track.title, font: .system(size: 14, weight: .semibold), lines: 1)
-                                    FitText(text: track.album ?? "音频", font: .system(size: 11), color: Palette.textSub, lines: 1)
+                                    FitText(text: track.album ?? "音频", font: .system(size: 11),
+                                            color: Palette.textSub, lines: 1)
                                 }
-                                Spacer()
-                                Image(systemName: chosen.contains(track.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(chosen.contains(track.id) ? Palette.primary : Palette.textSub)
+                                Spacer(minLength: 4)
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(on ? Palette.primary : Palette.line)
                             }
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(on ? Palette.primaryLight.opacity(0.45) : Color.clear)
                     }
                 }
             }
             .navigationTitle("选择音频")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(chosen.count == downloadedTracks.count && !downloadedTracks.isEmpty ? "清空" : "全选") {
+                        if chosen.count == downloadedTracks.count {
+                            chosen.removeAll()
+                        } else {
+                            chosen = downloadedTracks.map { $0.id }
+                        }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                    Button("完成（\(chosen.count)）") {
                         showTrackPicker = false
                         if mode == .manual { ensureAllAssignments() }
                     }
+                    .fontWeight(.bold)
                 }
             }
         }

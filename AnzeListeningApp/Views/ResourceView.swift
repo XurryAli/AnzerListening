@@ -558,14 +558,15 @@ struct DownloadListView: View {
 
     private func actionButton(title: String, symbol: String, color: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Image(systemName: symbol).font(.system(size: 14, weight: .bold))
-                FitText(text: title, font: .system(size: 13, weight: .semibold), lines: 1)
+                FitText(text: title, font: .system(size: 14, weight: .bold), color: .white, lines: 1)
             }
-            .foregroundStyle(color)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(color.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(color)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: color.opacity(0.25), radius: 8, x: 0, y: 3)
         }
         .buttonStyle(.plain)
     }
