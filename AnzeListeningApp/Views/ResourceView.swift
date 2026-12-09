@@ -203,17 +203,25 @@ struct ResourceView: View {
                 .accessibilityLabel("加入今日听单")
 
                 Menu {
-                    Button { Task { await play(file) } } label {
+                    Button {
+                        Task { await play(file) }
+                    } label: {
                         Label(downloaded ? "播放本地" : "在线播放", systemImage: "play.circle")
                     }
-                    Button { addToToday([file]) } label {
+                    Button {
+                        addToToday([file])
+                    } label: {
                         Label("加入今日听单", systemImage: "music.note.list")
                     }
-                    Button { addToPlan([file]) } label {
+                    Button {
+                        addToPlan([file])
+                    } label: {
                         Label("加入熏听计划", systemImage: "calendar.badge.plus")
                     }
                     if !downloaded {
-                        Button { Task { await download([file]) } } label {
+                        Button {
+                            Task { await download([file]) }
+                        } label: {
                             Label("下载到本地", systemImage: "arrow.down.circle")
                         }
                     }
