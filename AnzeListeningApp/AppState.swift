@@ -78,7 +78,7 @@ final class AppState: ObservableObject {
             return found
         }
 
-        let album = (file.path as NSString).deletingLastPathComponent.lastPathComponent
+        let album = ((file.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
         let track = Track(
             title: file.name,
             remotePath: file.path,
