@@ -63,7 +63,7 @@ struct SettingsView: View {
             } label: {
                 FitText(text: "确认", font: .system(size: 15, weight: .bold), color: .white,
                         alignment: .center)
-                    .frame(width: 180, minHeight: 48)
+                    .frame(width: 180, height: 48)
                     .background(Palette.purple)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }

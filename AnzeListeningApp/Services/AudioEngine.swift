@@ -123,7 +123,7 @@ final class AudioEngine: ObservableObject {
         ) { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                if self.isABLooping, let a = self.aRatio, let b = self.bRatio {
+                if self.isABLooping, let a = self.aRatio, self.bRatio != nil {
                     self.jumpToRatio(a)
                 } else {
                     self.status = .stopped
