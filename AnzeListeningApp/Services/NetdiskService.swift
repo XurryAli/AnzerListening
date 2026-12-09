@@ -40,7 +40,9 @@ final class NetdiskService: ObservableObject {
     @Published var errorMessage = ""
     private let auth: BaiduAuth
     private let logger = Logger(subsystem: "com.anze.listening", category: "netdisk")
-    private let session = URLSession.shared
+    /// 统一会话：会等待网络恢复并对瞬时错误重试，
+    /// 避免网络抖动时列目录/取链接直接失败（之前的"一直下载超时"就源于此）。
+    private let session = NetworkSession.shared
     private let audioExts = ["mp3", "m4a", "aac", "wav", "flac", "m4b"]
 
     init(auth: BaiduAuth) { self.auth = auth }

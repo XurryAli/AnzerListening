@@ -142,11 +142,19 @@ final class BaiduAuth: NSObject, ObservableObject {
             throw error
         }
 
-        // 拿到 code 就主动收起授权页，不用等家长自己关
+        // 先把授权页收起、关掉本地监听，再换 token
         authSession?.cancel()
         authSession = nil
         listener.stop()
         callbackListener = nil
+
+        // 等 App 真正回到前台再发网络请求。
+        // 授权页是 Safari 进程，它关掉的一瞬间 App 还是 inactive，
+        // 这时候发请求会被网络栈判成"离线"（-1009），
+        // 表现出来就是"网络请求失败：The Internet connection appears to be offline"。
+        await NetworkSession.waitUntilActive(timeout: 4)
+        // 再给网络栈一点恢复时间（Safari 退出后路由/代理配置可能刚刷新）
+        try? await Task.sleep(nanoseconds: 300_000_000)
 
         try await exchangeCodeForToken(code)
         isAuthorized = true
@@ -239,6 +247,10 @@ final class BaiduAuth: NSObject, ObservableObject {
     /// else { throw "HTTP 错误" }`，把百度的真实原因（凭证错 / code 失效 / 回调地址不符）
     /// 全丢了，家长只能看到一句"HTTP 错误"，无从排查。
     private func postToken(params: [String: String]) async throws -> TokenResponse {
+        // 授权页刚被 cancel() 收起时 App 可能还是 inactive，此刻发请求会被判离线（-1009）。
+        // 先等回到前台，再用带重试的会话发出去。
+        await NetworkSession.waitUntilActive()
+
         var request = URLRequest(url: URL(string: "https://openapi.baidu.com/oauth/2.0/token")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
@@ -249,9 +261,9 @@ final class BaiduAuth: NSObject, ObservableObject {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await NetworkSession.data(for: request, attempts: 3)
         } catch {
-            throw BaiduAuthError.tokenFailed("网络请求失败：\(error.localizedDescription)")
+            throw BaiduAuthError.tokenFailed(NetworkSession.describe(error))
         }
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1

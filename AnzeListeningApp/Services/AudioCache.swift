@@ -325,6 +325,12 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         config.timeoutIntervalForResource = 3600
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
+        // 网络短暂不可用时等待恢复，而不是立刻报"下载失败"。
+        // 百度 CDN 偶发抖动时，这一项能把"下载超时"变成"稍慢但成功"。
+        config.waitsForConnectivity = true
+        config.allowsCellularAccess = true
+        config.allowsExpensiveNetworkAccess = true
+        config.allowsConstrainedNetworkAccess = true
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 
