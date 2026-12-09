@@ -19,9 +19,29 @@ struct AnzeListeningAppApp: App {
         do {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
+            // 升级后极端情况下旧库无法轻量迁移：清掉本地库重建，保证 App 至少能启动
+            print("⚠️ 数据容器创建失败，尝试重建：\(error)")
+            Self.removeStoreFiles()
+            if let retry = try? ModelContainer(for: schema, configurations: [config]) {
+                return retry
+            }
+            let memory = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+            if let fallback = try? ModelContainer(for: schema, configurations: [memory]) {
+                return fallback
+            }
             fatalError("无法创建数据容器：\(error)")
         }
     }()
+
+    /// 删除 SwiftData 默认 store（仅迁移失败时调用）
+    private static func removeStoreFiles() {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        for name in ["default.store", "default.store-shm", "default.store-wal"] {
+            let url = docs.appendingPathComponent(name)
+            try? fm.removeItem(at: url)
+        }
+    }
 
     var body: some Scene {
         WindowGroup {

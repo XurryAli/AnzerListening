@@ -17,6 +17,15 @@ enum DateUtil {
         return f.string(from: date)
     }
 
+    /// "yyyy-MM-dd" → Date（当天零点）
+    static func date(fromKey key: String) -> Date? {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = .current
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f.date(from: key)
+    }
+
     /// 某日期的零点
     static func startOfDay(_ date: Date) -> Date {
         calendar.startOfDay(for: date)

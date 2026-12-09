@@ -8,7 +8,7 @@ enum PlayerStatus: Equatable {
 }
 
 /// 基于 AVPlayer 的在线/本地统一播放器。
-/// - 在线播放：dlink 直接交给 AVPlayer 边下边播，不再等整首下载完
+/// - 在线播放：优先直接播 302 解析后的 CDN 直链；不行再走 StreamResourceLoader 注入 header
 /// - 变速不变调：playerItem.audioTimePitchAlgorithm = .timeDomain
 /// - AB 复读：用比例存点，播放过程中自动跳回 A
 /// - 后台/锁屏：MPRemoteCommandCenter + NowPlayingInfo
@@ -24,6 +24,8 @@ final class AudioEngine: ObservableObject {
     @Published var currentTrackTitle = ""
     @Published var errorMessage = ""
     @Published var abRepeatCount = 0
+    /// 正在缓冲 / 准备中（播放页据此显示「正在连接音频…」）
+    @Published var isLoading = false
 
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
@@ -82,6 +84,7 @@ final class AudioEngine: ObservableObject {
         rate: Float = 1.0,
         a: Double? = nil,
         b: Double? = nil,
+        autoplay: Bool = true,
         progress: @escaping (TimeInterval) -> Void,
         completion: @escaping () -> Void
     ) {
@@ -107,6 +110,7 @@ final class AudioEngine: ObservableObject {
         duration = 0
         currentTime = 0
         errorMessage = ""
+        isLoading = true
 
         durationObservation = item.observe(\.duration, options: [.initial]) { [weak self] observed, _ in
             Task { @MainActor in
@@ -127,6 +131,7 @@ final class AudioEngine: ObservableObject {
                 let message = observed.error?.localizedDescription ?? "音频无法加载"
                 self.errorMessage = message
                 self.status = .stopped
+                self.isLoading = false
                 self.onPlaybackError?(message)
             }
         }
@@ -150,9 +155,54 @@ final class AudioEngine: ObservableObject {
             }
         }
 
-        player?.play()
-        status = .playing
+        if autoplay {
+            player?.play()
+            status = .playing
+            isLoading = false
+        } else {
+            status = .paused
+        }
         updateNowPlaying()
+    }
+
+    /// 加载并等待 AVPlayer 真正「可以播」——这样上层才知道该不该兜底下载。
+    /// 返回 false 表示这段时间内没能就绪（网络 / 403 / 格式不支持等）。
+    @discardableResult
+    func loadAndWait(
+        url: URL,
+        title: String,
+        resumeAt: TimeInterval = 0,
+        rate: Float = 1.0,
+        a: Double? = nil,
+        b: Double? = nil,
+        progress: @escaping (TimeInterval) -> Void,
+        completion: @escaping () -> Void
+    ) async -> Bool {
+        load(url: url, title: title, resumeAt: resumeAt, rate: rate, a: a, b: b,
+             autoplay: false, progress: progress, completion: completion)
+
+        // 最多等 12 秒（本地文件几乎立刻 ready，网络流一般 1-3 秒）
+        for _ in 0..<48 {
+            if let item = playerItem {
+                if item.status == .readyToPlay {
+                    isLoading = false
+                    status = .playing
+                    player?.play()
+                    updateNowPlaying()
+                    return true
+                }
+                if item.status == .failed {
+                    isLoading = false
+                    return false
+                }
+            } else {
+                isLoading = false
+                return false
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        isLoading = false
+        return false
     }
 
     private func applyPendingResume() {
@@ -212,7 +262,9 @@ final class AudioEngine: ObservableObject {
         switch status {
         case .playing: pause()
         case .paused: resume()
-        case .stopped: break
+        case .stopped:
+            // 缓冲中点暂停：取消加载
+            if isLoading { isLoading = false }
         }
     }
 
@@ -236,6 +288,7 @@ final class AudioEngine: ObservableObject {
         didApplyResume = false
         progressSink = nil
         completionSink = nil
+        isLoading = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -263,7 +316,7 @@ final class AudioEngine: ObservableObject {
 
     func setRate(_ newRate: Float) {
         rate = newRate
-        player?.rate = newRate
+        if player?.timeControlStatus == .playing { player?.rate = newRate }
         updateNowPlaying()
     }
 

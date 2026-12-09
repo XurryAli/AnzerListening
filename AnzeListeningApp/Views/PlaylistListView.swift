@@ -15,6 +15,15 @@ struct PlaylistListView: View {
     @State private var showCreate = false
     @State private var renamingPlaylist: Playlist?
 
+    /// 听单是以 sheet 形式弹出的；先收起 sheet 再进全屏播放页，避免弹窗冲突
+    private func playAfterDismiss(_ action: @escaping () async -> Void) {
+        dismiss()
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            await action()
+        }
+    }
+
     private var selectedPlaylist: Playlist? {
         playlists.first { $0.id == selectedPlaylistID } ?? playlists.first
     }
@@ -115,7 +124,7 @@ struct PlaylistListView: View {
                     .buttonStyle(.plain)
                     Spacer()
                     Button {
-                        Task { await app.playPlaylist(playlist) }
+                        playAfterDismiss { await app.playPlaylist(playlist) }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "play.fill").font(.system(size: 13))
@@ -165,7 +174,9 @@ struct PlaylistListView: View {
                                 }
                                 Spacer(minLength: 4)
                                 Button {
-                                    Task { await app.play(track: track, queue: playlist.trackIDs, queueName: playlist.name) }
+                                    let ids = playlist.trackIDs
+                                    let name = playlist.name
+                                    playAfterDismiss { await app.play(track: track, queue: ids, queueName: name) }
                                 } label: {
                                     Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
                                 }

@@ -463,7 +463,11 @@ struct ResourceView: View {
            FileManager.default.fileExists(atPath: localURL.path) {
             url = localURL
         } else if let fsID = track.fsID, !fsID.isEmpty {
-            do { url = try await app.netdisk.downloadLink(fsID: fsID) }
+            do {
+                let dlink = try await app.netdisk.downloadLink(fsID: fsID)
+                // 先解析 302 拿到 CDN 直链，预览起播更快更稳
+                url = await app.netdisk.resolvePlayableURL(dlink)
+            }
             catch { app.toast("预览失败：\(error.localizedDescription)"); return }
         } else {
             app.toast("无法预览这首音频")

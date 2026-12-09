@@ -6,42 +6,92 @@ enum PlanEngine {
 
     // MARK: - 手动编排：自动均分
 
-    /// 把曲目池均分到 totalDays 天，生成 PlanDay。
+    /// 把曲目池按顺序切块均分到 totalDays 天，生成 PlanDay。
+    /// 例：10 首 / 3 天 → 第1天 4 首、第2天 3 首、第3天 3 首（顺序保持，符合「按书/按单元听」的直觉）。
     static func autoDistribute(trackIDs: [UUID], totalDays: Int, plan: Plan) -> [PlanDay] {
         guard totalDays > 0, !trackIDs.isEmpty else { return [] }
         var days: [PlanDay] = []
         for i in 0..<totalDays {
             days.append(PlanDay(planID: plan.id, dayIndex: i + 1, trackIDs: []))
         }
-        // 轮转分配，保证每天数量尽量均衡且顺序稳定
-        for (idx, trackID) in trackIDs.enumerated() {
-            let dayIndex = idx % totalDays
-            days[dayIndex].trackIDs.append(trackID)
+        let base = trackIDs.count / totalDays
+        var remainder = trackIDs.count % totalDays
+        var cursor = 0
+        for i in 0..<totalDays {
+            var take = base
+            if remainder > 0 { take += 1; remainder -= 1 }
+            guard cursor < trackIDs.count else { break }
+            let end = min(cursor + take, trackIDs.count)
+            days[i].trackIDs = Array(trackIDs[cursor..<end])
+            cursor = end
         }
         return days
     }
 
     // MARK: - 艾宾浩斯排期
 
-    /// 为选中的每首音频生成新听 + 复习项。到期日一次性算好落库。
+    /// 复习节点：新听 + 第 1/2/4/7/15 天（可选第 30 天）。与参考产品的「第2、3、5、8、16(31)天」等价。
+    static func stages(useDay30: Bool) -> [EbbinghausStage] {
+        useDay30 ? [.new] + EbbinghausStage.defaultReviewStages + [.d30]
+                 : [.new] + EbbinghausStage.defaultReviewStages
+    }
+
+    /// 艾宾浩斯分批排期（产品核心）：
+    /// 把音频按「每天新学 newPerDay 首」切成若干批，第 g 批的新听日 = 起始日 + g 天；
+    /// 每首再按 1/2/4/7/15(/30) 天生成复习项。这样每天既有新学也有对应天的复习，
+    /// 而不是把所有音频都塞在第 1 天。
+    static func buildEbbinghausBatched(
+        planID: UUID,
+        trackIDs: [UUID],
+        startDate: Date,
+        newPerDay: Int,
+        useDay30: Bool
+    ) -> [EbbinghausItem] {
+        let per = max(newPerDay, 1)
+        let stageList = stages(useDay30: useDay30)
+        var items: [EbbinghausItem] = []
+        let base = DateUtil.startOfDay(startDate)
+        for (idx, trackID) in trackIDs.enumerated() {
+            let batch = idx / per
+            let learnDate = DateUtil.addingDays(batch, to: base)
+            for stage in stageList {
+                items.append(EbbinghausItem(
+                    planID: planID,
+                    trackID: trackID,
+                    learnDate: learnDate,
+                    stage: stage,
+                    dueDate: DateUtil.addingDays(stage.dayOffset, to: learnDate)
+                ))
+            }
+        }
+        return items
+    }
+
+    /// 艾宾浩斯计划总天数 = 批次数 + 最长复习间隔
+    static func ebbinghausTotalDays(trackCount: Int, newPerDay: Int, useDay30: Bool) -> Int {
+        guard trackCount > 0 else { return 1 }
+        let per = max(newPerDay, 1)
+        let batches = (trackCount + per - 1) / per
+        let tail = useDay30 ? 30 : 15
+        return max(batches + tail, 1)
+    }
+
+    /// 为选中的每首音频生成新听 + 复习项（所有音频同一天新听，旧逻辑保留兼容）。
     /// - Parameters:
     ///   - trackIDs: 选中的音频
     ///   - learnDate: Day 0（首次新听日，按零点对齐）
     ///   - useDay30: 是否开启第 30 天长期巩固
     static func buildEbbinghaus(planID: UUID, trackIDs: [UUID], learnDate: Date, useDay30: Bool) -> [EbbinghausItem] {
+        let stageList = stages(useDay30: useDay30)
         var items: [EbbinghausItem] = []
-        let stages: [EbbinghausStage] = useDay30
-            ? [.new] + EbbinghausStage.defaultReviewStages + [.d30]
-            : [.new] + EbbinghausStage.defaultReviewStages
         for trackID in trackIDs {
-            for stage in stages {
-                let due = DateUtil.addingDays(stage.dayOffset, to: learnDate)
+            for stage in stageList {
                 items.append(EbbinghausItem(
                     planID: planID,
                     trackID: trackID,
                     learnDate: DateUtil.startOfDay(learnDate),
                     stage: stage,
-                    dueDate: due
+                    dueDate: DateUtil.addingDays(stage.dayOffset, to: learnDate)
                 ))
             }
         }
@@ -54,12 +104,10 @@ enum PlanEngine {
         learnDates: [UUID: Date],
         useDay30: Bool
     ) -> [EbbinghausItem] {
-        let stages: [EbbinghausStage] = useDay30
-            ? [.new] + EbbinghausStage.defaultReviewStages + [.d30]
-            : [.new] + EbbinghausStage.defaultReviewStages
+        let stageList = stages(useDay30: useDay30)
         var items: [EbbinghausItem] = []
         for (trackID, learnDate) in learnDates {
-            for stage in stages {
+            for stage in stageList {
                 items.append(EbbinghausItem(
                     planID: planID,
                     trackID: trackID,
@@ -92,18 +140,23 @@ enum PlanEngine {
 
     /// 计划当前处于第几天（从 1 开始）；超出天数时按 endRule 处理。
     static func currentDayIndex(plan: Plan, today: Date = Date()) -> Int {
-        if plan.mode == .ebbinghaus {
-            // 艾宾浩斯模式以"新听日"为第 1 天，按经过天数算（最多显示到 totalDays）
-            let elapsed = DateUtil.daysBetween(plan.startDate, today) + 1
-            return max(1, elapsed)
+        dayIndex(startDate: plan.startDate, totalDays: plan.totalDays,
+                 endRule: plan.endRule, isEbbinghaus: plan.mode == .ebbinghaus, today: today)
+    }
+
+    /// 纯参数版本（页面用快照渲染时调用，避免临时造 Plan 对象）
+    static func dayIndex(startDate: Date, totalDays: Int, endRule: EndRule,
+                         isEbbinghaus: Bool, today: Date = Date()) -> Int {
+        let elapsed = DateUtil.daysBetween(startDate, today) + 1
+        if isEbbinghaus {
+            return max(1, min(elapsed, max(totalDays, 1)))
         }
-        let elapsed = DateUtil.daysBetween(plan.startDate, today) + 1
-        if plan.totalDays <= 0 { return max(1, elapsed) }
-        switch plan.endRule {
+        if totalDays <= 0 { return max(1, elapsed) }
+        switch endRule {
         case .loop:
-            return ((elapsed - 1) % plan.totalDays) + 1
+            return ((elapsed - 1) % totalDays) + 1
         case .holdOnLast:
-            return min(max(1, elapsed), plan.totalDays)
+            return min(max(1, elapsed), totalDays)
         case .nextPlan:
             return max(1, elapsed)
         }

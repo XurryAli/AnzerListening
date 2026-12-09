@@ -2,15 +2,86 @@ import Foundation
 import SwiftData
 import SwiftUI
 
-/// 今日任务分组（首页「今天任务」按计划展示）
+// MARK: - 纯值快照
+// 页面只渲染快照，不长期持有 SwiftData 对象，避免「删除计划 → 旧视图读已删除对象」闪退。
+
+struct TaskItemSnapshot: Identifiable, Hashable {
+    let id: String
+    let trackID: UUID
+    let title: String
+    let duration: TimeInterval
+    let status: TaskStatus
+    let isNew: Bool
+    let stage: Int
+    let isCarryOver: Bool
+}
+
 struct TaskGroup: Identifiable {
-    let plan: Plan
-    let items: [DailyTaskItem]
-    var id: UUID { plan.id }
+    let planID: UUID
+    let planName: String
+    let modeName: String
+    let dayIndex: Int
+    let totalDays: Int
+    let isPaused: Bool
+    let items: [TaskItemSnapshot]
+
+    var id: UUID { planID }
     var audioCount: Int { items.count }
-    var totalDuration: TimeInterval { items.reduce(0) { $0 + (trackDuration($1.trackID)) } }
+    var totalDuration: TimeInterval { items.reduce(0) { $0 + $1.duration } }
     var doneCount: Int { items.filter { $0.status == .done }.count }
-    var trackDuration: (UUID) -> TimeInterval = { _ in 0 }
+    var pendingCount: Int { items.filter { $0.status == .pending }.count }
+    var allDone: Bool { items.allSatisfy { $0.status != .pending } }
+}
+
+struct PlanTrackSnapshot: Identifiable, Hashable {
+    let id: UUID
+    let title: String
+    let duration: TimeInterval
+    let isDownloaded: Bool
+}
+
+struct PlanEntrySnapshot: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let isNew: Bool
+    let stage: Int
+    let status: TaskStatus
+    let isFuture: Bool
+}
+
+struct PlanDaySnapshot: Identifiable {
+    let dayIndex: Int
+    let date: Date
+    let entries: [PlanEntrySnapshot]
+
+    var id: Int { dayIndex }
+    var newCount: Int { entries.filter { $0.isNew }.count }
+    var reviewCount: Int { entries.count - newCount }
+    var pendingCount: Int { entries.filter { $0.status == .pending }.count }
+}
+
+struct PlanSummary: Identifiable {
+    let id: UUID
+    let name: String
+    let mode: PlanMode
+    let endRule: EndRule
+    let startDate: Date
+    let totalDays: Int
+    let currentDay: Int
+    let isPaused: Bool
+    let useDay30: Bool
+    let newPerDay: Int
+    let tracks: [PlanTrackSnapshot]
+    let days: [PlanDaySnapshot]
+
+    var trackCount: Int { tracks.count }
+    var totalDuration: TimeInterval { tracks.reduce(0) { $0 + $1.duration } }
+    var totalMinutes: Int { Int(totalDuration / 60) }
+}
+
+/// 日历圆点：有未完成任务 / 已全部完成
+enum DayMark {
+    case none, pending, done
 }
 
 /// 全局状态：把授权、网盘、播放器、听单、计划和每日任务串起来。
@@ -37,6 +108,7 @@ final class AppState: ObservableObject {
     private var lastProgress: [UUID: TimeInterval] = [:]
     private var pendingSeconds: [UUID: TimeInterval] = [:]
     private var limitHandled = false
+    private var dayMarks: [String: DayMark] = [:]
 
     /// 播放 tab 已移除：首页 / 计划 / 资源 / 成绩 / 我的
     enum Tab: Int, Identifiable {
@@ -46,6 +118,7 @@ final class AppState: ObservableObject {
 
     func configure(context: ModelContext) {
         self.context = context
+        repairLegacyEbbinghaus()
         refreshTodayTasks()
         loadDailySeconds()
 
@@ -63,16 +136,9 @@ final class AppState: ObservableObject {
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
         }
+        // 失败兜底交给 play(trackID:) 的三级策略，这里只提示
         audio.onPlaybackError = { [weak self] message in
-            Task { @MainActor in
-                guard let self, let id = self.currentTrackID, let track = self.track(byID: id) else { return }
-                if track.localFileName != nil {
-                    self.toast("播放失败：\(message)")
-                    return
-                }
-                self.toast("在线播放失败，正在尝试下载本地播放…")
-                Task { await self.downloadAndPlay(track: track) }
-            }
+            Task { @MainActor in self?.toast("播放失败：\(message)") }
         }
     }
 
@@ -87,6 +153,14 @@ final class AppState: ObservableObject {
     func allTracks() -> [Track] {
         guard let context else { return [] }
         return (try? context.fetch(FetchDescriptor<Track>(sortBy: [SortDescriptor(\Track.addedAt, order: .reverse)]))) ?? []
+    }
+
+    private func title(of trackID: UUID) -> String {
+        track(byID: trackID)?.title ?? "音频"
+    }
+
+    private func duration(of trackID: UUID) -> TimeInterval {
+        track(byID: trackID)?.duration ?? 0
     }
 
     /// 网盘文件转成 local Track（不下载也能加入听单/计划）
@@ -205,9 +279,111 @@ final class AppState: ObservableObject {
         }
     }
 
-    func deletePlan(_ plan: Plan) {
-        guard let context else { return }
+    /// 计划列表快照（计划页渲染用，含每日编排预览）
+    func planSummaries() -> [PlanSummary] {
+        sortedPlans().map { planSummary($0) }
+    }
+
+    func planSummary(id: UUID) -> PlanSummary? {
+        guard let plan = allPlans().first(where: { $0.id == id }) else { return nil }
+        return planSummary(plan)
+    }
+
+    private func planSummary(_ plan: Plan) -> PlanSummary {
+        let trackSnaps = plan.trackIDs.map {
+            PlanTrackSnapshot(id: $0, title: title(of: $0), duration: duration(of: $0),
+                              isDownloaded: track(byID: $0)?.localFileName != nil)
+        }
+        return PlanSummary(
+            id: plan.id,
+            name: plan.name,
+            mode: plan.mode,
+            endRule: plan.endRule,
+            startDate: DateUtil.startOfDay(plan.startDate),
+            totalDays: max(plan.totalDays, 1),
+            currentDay: PlanEngine.currentDayIndex(plan: plan),
+            isPaused: plan.isPaused,
+            useDay30: plan.useDay30,
+            newPerDay: plan.newPerDay,
+            tracks: trackSnaps,
+            days: planDayPreviews(plan)
+        )
+    }
+
+    /// 每日编排预览：艾宾浩斯按到期日分组，手动按 PlanDay 分组
+    private func planDayPreviews(_ plan: Plan) -> [PlanDaySnapshot] {
+        guard let context else { return [] }
+        let today = DateUtil.startOfDay(Date())
         let pid = plan.id
+
+        if plan.mode == .ebbinghaus {
+            let desc = FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid })
+            let items = (try? context.fetch(desc)) ?? []
+            var buckets: [String: [EbbinghausItem]] = [:]
+            for item in items {
+                buckets[DateUtil.key(item.dueDate), default: []].append(item)
+            }
+            let start = DateUtil.startOfDay(plan.startDate)
+            return buckets.keys.compactMap { key -> PlanDaySnapshot? in
+                guard let list = buckets[key], let first = list.first else { return nil }
+                let dayIndex = DateUtil.daysBetween(start, first.dueDate) + 1
+                let entries = list.sorted { a, b in
+                    if a.isNew != b.isNew { return !a.isNew }
+                    return a.stageRaw < b.stageRaw
+                }.map { item in
+                    PlanEntrySnapshot(
+                        id: item.id.uuidString,
+                        title: title(of: item.trackID),
+                        isNew: item.isNew,
+                        stage: item.stageRaw,
+                        status: Self.taskStatus(from: item.status),
+                        isFuture: DateUtil.startOfDay(item.dueDate) > today
+                    )
+                }
+                return PlanDaySnapshot(dayIndex: dayIndex, date: DateUtil.startOfDay(first.dueDate), entries: entries)
+            }
+            .sorted { $0.dayIndex < $1.dayIndex }
+        }
+
+        let dayDesc = FetchDescriptor<PlanDay>(predicate: #Predicate { $0.planID == pid })
+        let days = ((try? context.fetch(dayDesc)) ?? []).sorted { $0.dayIndex < $1.dayIndex }
+        var storedByKey: [String: [DailyTaskItem]] = [:]
+        for task in allTaskItems() where task.planID == pid {
+            storedByKey[task.dateKey, default: []].append(task)
+        }
+        return days.map { day in
+            let date = DateUtil.dateForDay(day.dayIndex, startDate: plan.startDate)
+            let stored = storedByKey[DateUtil.key(date)] ?? []
+            let entries = day.trackIDs.enumerated().map { idx, tid -> PlanEntrySnapshot in
+                let hit = stored.first { $0.trackID == tid }
+                return PlanEntrySnapshot(
+                    id: "\(day.id.uuidString)-\(idx)",
+                    title: title(of: tid),
+                    isNew: true,
+                    stage: 0,
+                    status: hit?.status ?? .pending,
+                    isFuture: DateUtil.startOfDay(date) > today
+                )
+            }
+            return PlanDaySnapshot(dayIndex: day.dayIndex, date: DateUtil.startOfDay(date), entries: entries)
+        }
+    }
+
+    private static func taskStatus(from status: ReviewStatus) -> TaskStatus {
+        switch status {
+        case .done, .mastered: return .done
+        case .skipped: return .skipped
+        case .pending: return .pending
+        }
+    }
+
+    /// 删除计划：按 id 从数据库取，先把子表清干净再删主表；页面用的是快照，不会读到失效对象。
+    func deletePlan(planID: UUID) {
+        guard let context else { return }
+        let pid = planID
+        guard let plan = allPlans().first(where: { $0.id == pid }) else { return }
+        let planName = plan.name
+
         let days = (try? context.fetch(FetchDescriptor<PlanDay>(predicate: #Predicate { $0.planID == pid }))) ?? []
         let items = (try? context.fetch(FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid }))) ?? []
         let taskItems = (try? context.fetch(FetchDescriptor<DailyTaskItem>(predicate: #Predicate { $0.planID == pid }))) ?? []
@@ -216,16 +392,111 @@ final class AppState: ObservableObject {
         for task in taskItems { context.delete(task) }
         context.delete(plan)
         try? context.save()
+
+        if playQueueName == planName { playQueueName = "" }
+        rebuildDayMarks()
         toast("计划已删除")
     }
 
-    func togglePlanPaused(_ plan: Plan) {
+    func togglePlanPaused(planID: UUID) {
+        guard let plan = allPlans().first(where: { $0.id == planID }) else { return }
         plan.isPaused.toggle()
         try? context?.save()
+        refreshTodayTasks()
         toast(plan.isPaused ? "计划已暂停" : "计划已恢复")
     }
 
-    // MARK: - 每日任务展开与昨日顺延
+    func togglePlanPaused(_ plan: Plan) {
+        togglePlanPaused(planID: plan.id)
+    }
+
+    // MARK: - 任务展开（按天）
+
+    /// 兼容历史版本：旧逻辑把所有音频都排在第 1 天新听，
+    /// 这里按「每天新学 N 首」重新分批，并保留已完成的复习状态。
+    private func repairLegacyEbbinghaus() {
+        guard let context else { return }
+        for plan in allPlans() where plan.mode == .ebbinghaus {
+            guard plan.trackIDs.count > max(plan.newPerDay, 1) else { continue }
+            let pid = plan.id
+            let old = (try? context.fetch(FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid }))) ?? []
+            guard !old.isEmpty else { continue }
+            let learnKeys = Set(old.map { DateUtil.key($0.learnDate) })
+            // 已经有多个新听日 → 说明是新排期，不用修
+            guard learnKeys.count <= 1 else { continue }
+
+            var statusMap: [String: ReviewStatus] = [:]
+            for item in old where item.status != .pending {
+                statusMap["\(item.trackID.uuidString)-\(item.stageRaw)"] = item.status
+            }
+            for item in old { context.delete(item) }
+            let tasks = (try? context.fetch(FetchDescriptor<DailyTaskItem>(predicate: #Predicate { $0.planID == pid }))) ?? []
+            for task in tasks where task.status == .pending { context.delete(task) }
+
+            let rebuilt = PlanEngine.buildEbbinghausBatched(
+                planID: pid,
+                trackIDs: plan.trackIDs,
+                startDate: DateUtil.startOfDay(plan.startDate),
+                newPerDay: plan.newPerDay,
+                useDay30: plan.useDay30
+            )
+            for item in rebuilt {
+                if let st = statusMap["\(item.trackID.uuidString)-\(item.stageRaw)"], st != .pending {
+                    item.status = st
+                    item.completedAt = Date()
+                }
+                context.insert(item)
+            }
+            plan.totalDays = PlanEngine.ebbinghausTotalDays(trackCount: plan.trackIDs.count,
+                                                           newPerDay: plan.newPerDay,
+                                                           useDay30: plan.useDay30)
+        }
+        try? context.save()
+    }
+
+    private struct ScheduleEntry {
+        let trackID: UUID
+        let isNew: Bool
+        let stage: Int
+        let status: TaskStatus
+    }
+
+    /// 某个计划在某天的排期（不落库，用于日历/未来日期预览）
+    private func scheduleEntries(plan: Plan, on date: Date) -> [ScheduleEntry] {
+        guard let context else { return [] }
+        let start = DateUtil.startOfDay(plan.startDate)
+        let target = DateUtil.startOfDay(date)
+        guard target >= start else { return [] }
+        let pid = plan.id
+
+        switch plan.mode {
+        case .manual:
+            let total = max(plan.totalDays, 1)
+            let elapsed = DateUtil.daysBetween(start, target) + 1
+            var index = elapsed
+            switch plan.endRule {
+            case .loop: index = ((elapsed - 1) % total) + 1
+            case .holdOnLast: index = min(elapsed, total)
+            case .nextPlan: index = elapsed
+            }
+            let dayIndex = index
+            let desc = FetchDescriptor<PlanDay>(predicate: #Predicate { $0.planID == pid && $0.dayIndex == dayIndex })
+            guard let day = (try? context.fetch(desc))?.first else { return [] }
+            return day.trackIDs.map { ScheduleEntry(trackID: $0, isNew: true, stage: 0, status: .pending) }
+
+        case .ebbinghaus:
+            let key = DateUtil.key(target)
+            let desc = FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid })
+            let all = (try? context.fetch(desc)) ?? []
+            return all.filter { DateUtil.key($0.dueDate) == key }
+                .sorted { a, b in
+                    if a.isNew != b.isNew { return !a.isNew }
+                    return a.stageRaw < b.stageRaw
+                }
+                .map { ScheduleEntry(trackID: $0.trackID, isNew: $0.isNew, stage: $0.stageRaw,
+                                     status: Self.taskStatus(from: $0.status)) }
+        }
+    }
 
     /// 每天首次进入时把各计划的今日任务展开成 DailyTaskItem，并把昨日未完成顺延过来。
     func refreshTodayTasks() {
@@ -233,43 +504,14 @@ final class AppState: ObservableObject {
         let today = Date()
         let todayKey = DateUtil.key(today)
 
-        // 第一步：为每个未暂停的计划生成今日任务（若今日尚未生成）
         for plan in allPlans() where !plan.isPaused {
-            let already = taskItems(dateKey: todayKey, planID: plan.id)
-            if !already.isEmpty { continue }
-
-            var entries: [(UUID, Bool, Int)] = [] // trackID, isNew, stage
-            switch plan.mode {
-            case .manual:
-                let dayIndex = PlanEngine.currentDayIndex(plan: plan, today: today)
-                let pid = plan.id
-                let desc = FetchDescriptor<PlanDay>(
-                    predicate: #Predicate { $0.planID == pid && $0.dayIndex == dayIndex }
-                )
-                if let day = (try? context.fetch(desc))?.first {
-                    entries = day.trackIDs.map { ($0, true, 0) }
-                }
-            case .ebbinghaus:
-                let due = PlanEngine.itemsDue(on: today, planID: plan.id, context: context)
-                entries = due.map { ($0.trackID, $0.isNew, $0.stageRaw) }
-            }
-
-            for (index, entry) in entries.enumerated() {
-                let item = DailyTaskItem(
-                    dateKey: todayKey,
-                    planID: plan.id,
-                    trackID: entry.0,
-                    order: index,
-                    isNew: entry.1,
-                    stage: entry.2
-                )
-                context.insert(item)
-            }
+            generateTaskItems(plan: plan, date: today)
         }
 
-        // 第二步：昨日未完成顺延——历史 pending 且今日未安排同一首的，补一条 carryOver
-        let overdue = allTaskItems().filter { $0.dateKey != todayKey && $0.status == .pending }
-        for old in overdue {
+        // 昨天未完成 → 今天补一条 carryOver（只补昨天，不再堆积更早的）
+        let yesterdayKey = DateUtil.key(DateUtil.addingDays(-1, to: today))
+        let yesterdayPending = allTaskItems().filter { $0.dateKey == yesterdayKey && $0.status == .pending }
+        for old in yesterdayPending {
             let todayHasIt = taskItems(dateKey: todayKey, planID: old.planID).contains { $0.trackID == old.trackID }
             if !todayHasIt {
                 let carry = DailyTaskItem(
@@ -286,6 +528,81 @@ final class AppState: ObservableObject {
         }
 
         try? context.save()
+        rebuildDayMarks()
+    }
+
+    private func generateTaskItems(plan: Plan, date: Date) {
+        guard let context else { return }
+        let key = DateUtil.key(date)
+        if !taskItems(dateKey: key, planID: plan.id).isEmpty { return }
+        let entries = scheduleEntries(plan: plan, on: date).filter { $0.status == .pending }
+        for (index, entry) in entries.enumerated() {
+            context.insert(DailyTaskItem(dateKey: key, planID: plan.id, trackID: entry.trackID,
+                                         order: index, isNew: entry.isNew, stage: entry.stage))
+        }
+        try? context.save()
+    }
+
+    /// 某天的任务分组（快照）。有落库记录就按记录显示，没有就按排期预览。
+    func taskGroups(on date: Date) -> [TaskGroup] {
+        guard context != nil else { return [] }
+        let key = DateUtil.key(date)
+        let stored = allTaskItems().filter { $0.dateKey == key }
+        var result: [TaskGroup] = []
+
+        for plan in sortedPlans() {
+            let mine = stored.filter { $0.planID == plan.id }
+            var items: [TaskItemSnapshot] = []
+
+            if mine.isEmpty {
+                guard !plan.isPaused else { continue }
+                let scheduled = scheduleEntries(plan: plan, on: date)
+                items = scheduled.enumerated().map { idx, entry in
+                    TaskItemSnapshot(
+                        id: "\(key)-\(plan.id.uuidString)-\(entry.trackID.uuidString)-\(idx)",
+                        trackID: entry.trackID,
+                        title: title(of: entry.trackID),
+                        duration: duration(of: entry.trackID),
+                        status: entry.status,
+                        isNew: entry.isNew,
+                        stage: entry.stage,
+                        isCarryOver: false
+                    )
+                }
+            } else {
+                items = mine.sorted { a, b in
+                    if a.isCarryOver != b.isCarryOver { return !a.isCarryOver }
+                    return a.order < b.order
+                }.map { item in
+                    TaskItemSnapshot(
+                        id: item.id.uuidString,
+                        trackID: item.trackID,
+                        title: title(of: item.trackID),
+                        duration: duration(of: item.trackID),
+                        status: item.status,
+                        isNew: item.isNew,
+                        stage: item.stage,
+                        isCarryOver: item.isCarryOver
+                    )
+                }
+            }
+
+            guard !items.isEmpty else { continue }
+            result.append(TaskGroup(
+                planID: plan.id,
+                planName: plan.name,
+                modeName: plan.mode.displayName,
+                dayIndex: PlanEngine.currentDayIndex(plan: plan, today: date),
+                totalDays: max(plan.totalDays, 1),
+                isPaused: plan.isPaused,
+                items: items
+            ))
+        }
+        return result
+    }
+
+    func todayTaskGroups() -> [TaskGroup] {
+        taskGroups(on: Date())
     }
 
     func allTaskItems() -> [DailyTaskItem] {
@@ -294,94 +611,175 @@ final class AppState: ObservableObject {
     }
 
     func taskItems(dateKey: String, planID: UUID? = nil) -> [DailyTaskItem] {
-        guard self.context != nil else { return [] }
+        guard context != nil else { return [] }
         let all = allTaskItems().filter { $0.dateKey == dateKey }
         guard let planID else { return all }
         return all.filter { $0.planID == planID }
     }
 
-    /// 今日全部任务项（含昨日顺延）
     func todayTaskItems() -> [DailyTaskItem] {
         taskItems(dateKey: DateUtil.key(Date()))
     }
 
-    /// 今日任务按计划分组（首页「今天任务」）
-    func todayTaskGroups() -> [TaskGroup] {
-        let items = todayTaskItems()
-        return sortedPlans().compactMap { plan in
-            let groupItems = items.filter { $0.planID == plan.id }
-                .sorted { a, b in
-                    if a.isCarryOver != b.isCarryOver { return !a.isCarryOver }
-                    return a.order < b.order
-                }
-            guard !groupItems.isEmpty else { return nil }
-            var group = TaskGroup(plan: plan, items: groupItems)
-            group.trackDuration = { [weak self] tid in self?.track(byID: tid)?.duration ?? 0 }
-            return group
-        }
-    }
-
-    /// 今日任务对应的播放队列（去重、保序）
-    func todayQueue() -> [UUID] {
+    /// 某天的播放队列（去重、保序）
+    func queueIDs(on date: Date) -> [UUID] {
         var result: [UUID] = []
-        for item in todayTaskItems().sorted(by: { $0.order < $1.order }) where !result.contains(item.trackID) {
-            result.append(item.trackID)
+        for group in taskGroups(on: date) {
+            for item in group.items where !result.contains(item.trackID) {
+                if item.status == .skipped { continue }
+                result.append(item.trackID)
+            }
         }
         return result
     }
 
-    func completeTask(_ item: DailyTaskItem) {
-        item.status = .done
-        try? context?.save()
-        // 艾宾浩斯同步完成
-        let tid = item.trackID
-        let pending = (try? context?.fetch(FetchDescriptor<EbbinghausItem>(
-            predicate: #Predicate { $0.trackID == tid && $0.statusRaw == "pending" },
-            sortBy: [SortDescriptor(\EbbinghausItem.stageRaw, order: .forward)]
-        ))) ?? []
-        if let eb = pending.first {
-            eb.status = .done
-            eb.completedAt = Date()
-            try? context?.save()
+    func todayQueue() -> [UUID] { queueIDs(on: Date()) }
+
+    // MARK: - 打卡（只允许今天及以前）
+
+    private func canCheck(dateKey: String) -> Bool {
+        dateKey <= DateUtil.key(Date())
+    }
+
+    /// 打勾 / 取消打勾。未来的日期一律不允许。
+    func toggleDone(dateKey: String, planID: UUID, trackID: UUID) {
+        guard let context else { return }
+        guard canCheck(dateKey: dateKey) else {
+            toast("还没到这一天，不能提前打卡")
+            return
         }
-    }
+        guard let date = DateUtil.date(fromKey: dateKey) else { return }
+        generateTaskItems(planID: planID, date: date)
 
-    func skipTask(_ item: DailyTaskItem) {
-        item.status = .skipped
-        try? context?.save()
-        toast("已请假")
-    }
-
-    func completeAllTasks(planID: UUID? = nil) {
-        for item in todayTaskItems() where item.status == .pending {
-            if let planID, item.planID != planID { continue }
-            completeTask(item)
+        let existing = taskItems(dateKey: dateKey, planID: planID).first { $0.trackID == trackID }
+        if let item = existing {
+            item.status = item.status == .done ? .pending : .done
+            try? context.save()
+            if item.status == .done { markEbbinghausDone(trackID: trackID) }
+        } else {
+            let item = DailyTaskItem(dateKey: dateKey, planID: planID, trackID: trackID, status: .done)
+            context.insert(item)
+            try? context.save()
+            markEbbinghausDone(trackID: trackID)
         }
-        toast("已完成今日任务")
+        rebuildDayMarks()
     }
 
-    func skipAllTasks(planID: UUID? = nil) {
-        for item in todayTaskItems() where item.status == .pending {
-            if let planID, item.planID != planID { continue }
+    private func generateTaskItems(planID: UUID, date: Date) {
+        guard let plan = allPlans().first(where: { $0.id == planID }) else { return }
+        generateTaskItems(plan: plan, date: date)
+    }
+
+    func skipTask(dateKey: String, planID: UUID, trackID: UUID) {
+        guard let context else { return }
+        guard canCheck(dateKey: dateKey) else {
+            toast("还没到这一天，不能请假")
+            return
+        }
+        guard let date = DateUtil.date(fromKey: dateKey) else { return }
+        generateTaskItems(planID: planID, date: date)
+        if let item = taskItems(dateKey: dateKey, planID: planID).first(where: { $0.trackID == trackID }) {
             item.status = .skipped
+        } else {
+            context.insert(DailyTaskItem(dateKey: dateKey, planID: planID, trackID: trackID, status: .skipped))
         }
-        try? context?.save()
+        try? context.save()
+        rebuildDayMarks()
+    }
+
+    func completeAllTasks(dateKey: String) {
+        guard canCheck(dateKey: dateKey) else {
+            toast("还没到这一天，不能提前打卡")
+            return
+        }
+        for group in taskGroups(on: DateUtil.date(fromKey: dateKey) ?? Date()) {
+            for item in group.items where item.status == .pending {
+                toggleDone(dateKey: dateKey, planID: group.planID, trackID: item.trackID)
+            }
+        }
+        toast("已全部打卡")
+    }
+
+    func skipAllTasks(dateKey: String) {
+        guard canCheck(dateKey: dateKey) else {
+            toast("还没到这一天，不能请假")
+            return
+        }
+        for group in taskGroups(on: DateUtil.date(fromKey: dateKey) ?? Date()) {
+            for item in group.items where item.status == .pending {
+                skipTask(dateKey: dateKey, planID: group.planID, trackID: item.trackID)
+            }
+        }
         toast("已全部请假")
     }
 
-    // MARK: - 加入任务（计划 / 听单）
+    // MARK: - 日历标记
 
-    /// 把音频加入某个计划： Ebbinhaus 生成排期，manual 加到当前第 N 天。
+    func dayMark(_ key: String) -> DayMark {
+        dayMarks[key] ?? .none
+    }
+
+    private func rebuildDayMarks() {
+        guard let context else { return }
+        var marks: [String: DayMark] = [:]
+        for task in allTaskItems() {
+            let current = marks[task.dateKey] ?? .none
+            if task.status == .pending {
+                marks[task.dateKey] = .pending
+            } else if current == .none {
+                marks[task.dateKey] = .done
+            }
+        }
+        // 未来日期：按艾宾浩斯到期日 / 手动计划日期范围预标记（只标 pending）
+        for plan in allPlans() where !plan.isPaused {
+            if plan.mode == .ebbinghaus {
+                let pid = plan.id
+                let items = (try? context.fetch(FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid }))) ?? []
+                for item in items where item.status == .pending {
+                    marks[DateUtil.key(item.dueDate)] = .pending
+                }
+            } else {
+                let total = max(plan.totalDays, 1)
+                for dayIndex in 1...min(total, 120) {
+                    let date = DateUtil.dateForDay(dayIndex, startDate: plan.startDate)
+                    let key = DateUtil.key(date)
+                    if marks[key] == nil { marks[key] = .pending }
+                }
+            }
+        }
+        dayMarks = marks
+    }
+
+    // MARK: - 加入计划
+
+    /// 把音频加入某个计划：艾宾浩斯按每天新学数量重新分批排期，手动加到当前第 N 天。
+    func addToPlan(planID: UUID, trackIDs: [UUID]) {
+        guard let plan = allPlans().first(where: { $0.id == planID }) else { return }
+        addToPlan(plan, trackIDs: trackIDs)
+    }
+
     func addToPlan(_ plan: Plan, trackIDs: [UUID]) {
         guard let context else { return }
         if plan.mode == .ebbinghaus {
-            let items = PlanEngine.buildEbbinghaus(
-                planID: plan.id,
-                trackIDs: trackIDs,
-                learnDate: Date(),
+            // 重新生成整份排期，保证新加的音频按「每天新学 N 首」继续往后排
+            let pid = plan.id
+            let old = (try? context.fetch(FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid }))) ?? []
+            for item in old { context.delete(item) }
+
+            var ids = plan.trackIDs
+            for id in trackIDs where !ids.contains(id) { ids.append(id) }
+            plan.trackIDs = ids
+            let items = PlanEngine.buildEbbinghausBatched(
+                planID: pid,
+                trackIDs: ids,
+                startDate: plan.startDate,
+                newPerDay: plan.newPerDay,
                 useDay30: plan.useDay30
             )
             for item in items { context.insert(item) }
+            plan.totalDays = PlanEngine.ebbinghausTotalDays(trackCount: ids.count,
+                                                           newPerDay: plan.newPerDay,
+                                                           useDay30: plan.useDay30)
         } else {
             let dayIndex = PlanEngine.currentDayIndex(plan: plan)
             let pid = plan.id
@@ -389,13 +787,18 @@ final class AppState: ObservableObject {
             let day = (try? context.fetch(desc))?.first ?? PlanDay(planID: pid, dayIndex: dayIndex)
             if (try? context.fetch(desc))?.first == nil { context.insert(day) }
             for id in trackIDs where !day.trackIDs.contains(id) { day.trackIDs.append(id) }
+            var ids = plan.trackIDs
+            for id in trackIDs where !ids.contains(id) { ids.append(id) }
+            plan.trackIDs = ids
         }
-        var ids = plan.trackIDs
-        for id in trackIDs where !ids.contains(id) { ids.append(id) }
-        plan.trackIDs = ids
         try? context.save()
         refreshTodayTasks()
         toast("已加入「\(plan.name)」")
+    }
+
+    func removeFromPlan(planID: UUID, trackID: UUID) {
+        guard let plan = allPlans().first(where: { $0.id == planID }) else { return }
+        removeFromPlan(plan, trackID: trackID)
     }
 
     func removeFromPlan(_ plan: Plan, trackID: UUID) {
@@ -409,8 +812,19 @@ final class AppState: ObservableObject {
         for item in items { context.delete(item) }
         let tasks = (try? context.fetch(FetchDescriptor<DailyTaskItem>(predicate: #Predicate { $0.planID == pid && $0.trackID == tid }))) ?? []
         for task in tasks { context.delete(task) }
+        if plan.mode == .ebbinghaus {
+            plan.totalDays = PlanEngine.ebbinghausTotalDays(trackCount: plan.trackIDs.count,
+                                                           newPerDay: plan.newPerDay,
+                                                           useDay30: plan.useDay30)
+        }
         try? context.save()
+        refreshTodayTasks()
         toast("已从计划移除")
+    }
+
+    func moveInPlan(planID: UUID, trackID: UUID, direction: Int) {
+        guard let plan = allPlans().first(where: { $0.id == planID }) else { return }
+        moveInPlan(plan, trackID: trackID, direction: direction)
     }
 
     func moveInPlan(_ plan: Plan, trackID: UUID, direction: Int) {
@@ -421,20 +835,18 @@ final class AppState: ObservableObject {
         try? context?.save()
     }
 
+    /// 标记「今天（或逾期）的这条复习」完成——不会给未来日期打卡。
     func markEbbinghausDone(trackID: UUID) {
         guard let context else { return }
         let tid = trackID
+        let todayEnd = Calendar.current.date(byAdding: .day, value: 1, to: DateUtil.startOfDay(Date())) ?? Date()
         let desc = FetchDescriptor<EbbinghausItem>(
-            predicate: #Predicate { $0.trackID == tid && $0.statusRaw == "pending" },
-            sortBy: [SortDescriptor(\EbbinghausItem.stageRaw, order: .forward)]
+            predicate: #Predicate { $0.trackID == tid && $0.statusRaw == "pending" && $0.dueDate < todayEnd },
+            sortBy: [SortDescriptor(\EbbinghausItem.dueDate, order: .forward)]
         )
         guard let item = (try? context.fetch(desc))?.first else { return }
         item.status = .done
         item.completedAt = Date()
-        try? context.save()
-        for task in todayTaskItems() where task.trackID == tid && task.status == .pending {
-            task.status = .done
-        }
         try? context.save()
     }
 
@@ -489,61 +901,92 @@ final class AppState: ObservableObject {
 
     // MARK: - 播放控制
 
-    /// 正式播放。queue 为播放队列（trackID 数组），queueName 显示来源。
+    /// 正式播放（三级策略）：
+    /// 1. 有本地文件直接播本地
+    /// 2. 否则取百度 dlink → 跟随 302 拿到 CDN 直链直接播；不行再用 header 注入 loader
+    /// 3. 仍然播不了 → 自动转存到本地再播
     func play(track: Track, queue: [UUID]? = nil, queueName: String = "") async {
+        await play(trackID: track.id, queue: queue, queueName: queueName, allowFallback: true)
+    }
+
+    func play(trackID: UUID, queue: [UUID]? = nil, queueName: String = "", allowFallback: Bool = true) async {
         guard let context else { return }
-        if let oldID = currentTrackID, oldID != track.id {
+        guard let track = self.track(byID: trackID) else {
+            toast("这首音频已失效，请从资源库重新添加")
+            return
+        }
+        if let oldID = currentTrackID, oldID != trackID {
             flushPlayEvent(trackID: oldID, completed: false)
         }
 
-        let url: URL
-        if let local = track.localFileName,
-           let localURL = NetdiskService.localURL(fileName: local),
-           FileManager.default.fileExists(atPath: localURL.path) {
-            url = localURL
-        } else if let fsID = track.fsID, !fsID.isEmpty {
-            do {
-                url = try await netdisk.downloadLink(fsID: fsID)
-            } catch {
-                toast("在线播放失败：\(error.localizedDescription)")
-                return
-            }
-        } else {
-            toast("请先从资源库添加这首音频")
-            return
-        }
+        let title = track.title
+        let localName = track.localFileName
+        let fsID = track.fsID
 
-        let trackID = track.id
         let stateDesc = FetchDescriptor<PlaybackState>(predicate: #Predicate { $0.trackID == trackID })
         let saved = (try? context.fetch(stateDesc))?.first
         let resume = saved?.position ?? 0
         let savedRate = saved?.rate ?? 1.0
 
         currentTrackID = trackID
-        playQueue = queue ?? todayQueue()
+        playQueue = queue ?? queueIDs(on: Date())
         playQueueName = queueName
         lastProgress[trackID] = resume
         pendingSeconds[trackID] = 0
+        audio.currentTrackTitle = title
+        showingPlayer = true          // 立刻进播放页，任何情况下都有反馈
+        audio.isLoading = true
 
-        audio.load(
-            url: url,
-            title: track.title,
-            resumeAt: resume,
-            rate: savedRate,
-            a: saved?.aRatio,
-            b: saved?.bRatio,
-            progress: { [weak self] position in
-                Task { @MainActor in
-                    self?.saveProgress(trackID: trackID, position: position)
-                }
-            },
-            completion: { [weak self] in
-                Task { @MainActor in
-                    self?.handleCompletion(trackID: trackID)
-                }
+        var candidates: [URL] = []
+        if let localName,
+           let localURL = NetdiskService.localURL(fileName: localName),
+           FileManager.default.fileExists(atPath: localURL.path) {
+            candidates.append(localURL)
+        }
+
+        if candidates.isEmpty {
+            guard let fsID, !fsID.isEmpty else {
+                audio.isLoading = false
+                toast("这首音频缺少网盘标识，请从资源库重新添加")
+                return
             }
-        )
-        showingPlayer = true
+            do {
+                let dlink = try await netdisk.downloadLink(fsID: fsID)
+                let final = await netdisk.resolvePlayableURL(dlink)
+                if final.absoluteString != dlink.absoluteString { candidates.append(final) }
+                candidates.append(dlink)
+            } catch {
+                audio.isLoading = false
+                toast("获取播放地址失败：\(error.localizedDescription)")
+                if allowFallback { await downloadAndPlay(trackID: trackID) }
+                return
+            }
+        }
+
+        for url in candidates {
+            let ok = await audio.loadAndWait(
+                url: url,
+                title: title,
+                resumeAt: resume,
+                rate: savedRate,
+                a: saved?.aRatio,
+                b: saved?.bRatio,
+                progress: { [weak self] position in
+                    Task { @MainActor in self?.saveProgress(trackID: trackID, position: position) }
+                },
+                completion: { [weak self] in
+                    Task { @MainActor in self?.handleCompletion(trackID: trackID) }
+                }
+            )
+            if ok { return }
+        }
+
+        if allowFallback {
+            await downloadAndPlay(trackID: trackID)
+        } else {
+            audio.isLoading = false
+            toast("这首音频暂时播不了，检查网络后再试")
+        }
     }
 
     /// 从听单播放
@@ -556,23 +999,28 @@ final class AppState: ObservableObject {
         await play(track: first, queue: list.map { $0.id }, queueName: playlist.name)
     }
 
-    /// 从今日任务播放
-    func playToday(startingAt track: Track? = nil) async {
-        let queue = todayQueue()
-        guard let firstID = track?.id ?? queue.first,
-              let first = self.track(byID: firstID) else {
-            toast("今天的听单还是空的，去资源库加几首吧")
+    /// 从某天任务播放
+    func playDay(startingAt trackID: UUID? = nil, date: Date = Date(), queueName: String = "今日任务") async {
+        let q = queueIDs(on: date)
+        guard let firstID = trackID ?? q.first else {
+            toast("这一天还没有音频，去资源库加几首吧")
             return
         }
-        await play(track: first, queue: queue, queueName: "今日任务")
+        await play(trackID: firstID, queue: q, queueName: queueName)
     }
 
-    /// 在线播放失败后的兜底：先把当前曲目下载到本地，再重新加载播放。
-    private func downloadAndPlay(track: Track) async {
-        guard let fsID = track.fsID, !fsID.isEmpty else {
-            toast("这首音频缺少下载标识，请从资源库重新添加")
+    func playToday(startingAt track: Track? = nil) async {
+        await playDay(startingAt: track?.id, date: Date(), queueName: "今日任务")
+    }
+
+    /// 在线播放失败后的兜底：先下载到本地，再重新加载播放。
+    private func downloadAndPlay(trackID: UUID) async {
+        guard let track = self.track(byID: trackID),
+              let fsID = track.fsID, !fsID.isEmpty else {
+            audio.isLoading = false
             return
         }
+        toast("正在转存到本地，请稍候…")
         let file = NetdiskFile(
             id: fsID,
             name: track.title,
@@ -583,11 +1031,14 @@ final class AppState: ObservableObject {
         )
         do {
             let name = try await netdisk.downloadToLocal(file: file)
-            track.localFileName = name
-            try? context?.save()
-            await play(track: track, queue: playQueue, queueName: playQueueName)
+            if let fresh = self.track(byID: trackID) {
+                fresh.localFileName = name
+                try? context?.save()
+            }
+            await play(trackID: trackID, queue: playQueue, queueName: playQueueName, allowFallback: false)
             toast("已改为本地播放")
         } catch {
+            audio.isLoading = false
             toast("下载失败：\(error.localizedDescription)")
         }
     }
@@ -596,11 +1047,11 @@ final class AppState: ObservableObject {
         guard !playQueue.isEmpty else { return }
         if let currentTrackID,
            let index = playQueue.firstIndex(where: { $0 == currentTrackID }),
-           index + 1 < playQueue.count,
-           let next = track(byID: playQueue[index + 1]) {
-            Task { @MainActor in await self.play(track: next, queue: playQueue, queueName: playQueueName) }
-        } else if let firstID = playQueue.first, let first = track(byID: firstID) {
-            Task { @MainActor in await self.play(track: first, queue: playQueue, queueName: playQueueName) }
+           index + 1 < playQueue.count {
+            let next = playQueue[index + 1]
+            Task { @MainActor in await self.play(trackID: next, queue: playQueue, queueName: playQueueName) }
+        } else if let firstID = playQueue.first {
+            Task { @MainActor in await self.play(trackID: firstID, queue: playQueue, queueName: playQueueName) }
         }
     }
 
@@ -608,21 +1059,23 @@ final class AppState: ObservableObject {
         guard !playQueue.isEmpty else { return }
         if let currentTrackID,
            let index = playQueue.firstIndex(where: { $0 == currentTrackID }),
-           index > 0,
-           let prev = track(byID: playQueue[index - 1]) {
-            Task { @MainActor in await self.play(track: prev, queue: playQueue, queueName: playQueueName) }
-        } else if let firstID = playQueue.first, let first = track(byID: firstID) {
-            Task { @MainActor in await self.play(track: first, queue: playQueue, queueName: playQueueName) }
+           index > 0 {
+            let prev = playQueue[index - 1]
+            Task { @MainActor in await self.play(trackID: prev, queue: playQueue, queueName: playQueueName) }
+        } else if let firstID = playQueue.first {
+            Task { @MainActor in await self.play(trackID: firstID, queue: playQueue, queueName: playQueueName) }
         }
     }
 
     private func handleCompletion(trackID: UUID) {
         flushPlayEvent(trackID: trackID, completed: true)
         markEbbinghausDone(trackID: trackID)
-        for task in todayTaskItems() where task.trackID == trackID && task.status == .pending {
-            task.status = .done
+        let key = DateUtil.key(Date())
+        for item in taskItems(dateKey: key) where item.trackID == trackID && item.status == .pending {
+            item.status = .done
         }
         try? context?.save()
+        rebuildDayMarks()
         if dailyListenedSeconds >= dailyLimitSeconds() {
             limitHandled = true
             toast("今天的英语时间完成啦，明天见")
@@ -673,6 +1126,7 @@ final class AppState: ObservableObject {
         try? FileManager.default.removeItem(at: url)
         track.localFileName = nil
         try? context?.save()
+        toast("已删除本地文件")
     }
 
     // MARK: - 提示

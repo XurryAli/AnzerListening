@@ -3,6 +3,8 @@ import SwiftData
 
 struct PlayerView: View {
     @EnvironmentObject var app: AppState
+    /// 直接观察播放器：进度、状态、缓冲都会实时刷新
+    @ObservedObject var audio: AudioEngine
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Query private var settingsQuery: [Settings]
@@ -11,7 +13,6 @@ struct PlayerView: View {
     @State private var showQueue = false
 
     private var isPad: Bool { sizeClass == .regular }
-    private var audio: AudioEngine { app.audio }
     private var rates: [Double] { settingsQuery.first?.playbackRateOptions ?? [0.6, 0.8, 1.0, 1.2, 1.5] }
     private var queueCount: Int { app.playQueue.count }
     private var queueIndex: Int {
@@ -29,6 +30,9 @@ struct PlayerView: View {
                     header
                     cover
                     titleBlock
+                    if !audio.isLoading && audio.duration == 0 {
+                        failedBanner
+                    }
                     planStrip
                     seekBar
                     controls
@@ -93,12 +97,46 @@ struct PlayerView: View {
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(LinearGradient(colors: [Color(hex: "A8E6CF"), Color(hex: "FFD3B6"), Color(hex: "FFAAA5")],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-            Text("🎧").font(.system(size: 72))
+            if audio.isLoading {
+                VStack(spacing: 12) {
+                    ProgressView().scaleEffect(1.3).tint(Palette.primaryDark)
+                    FitText(text: "正在连接音频…", font: .system(size: 13, weight: .semibold),
+                            color: Palette.primaryDark, lines: 1, alignment: .center)
+                    FitText(text: "首次播放会在线上边下边播，稍等几秒", font: .system(size: 11),
+                            color: Palette.primaryDark.opacity(0.75), lines: 2, alignment: .center)
+                }
+            } else {
+                Text("🎧").font(.system(size: 72))
+            }
         }
         .frame(height: isPad ? 200 : 180)
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: Color.black.opacity(0.07), radius: 12, x: 0, y: 5)
+    }
+
+    private var failedBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12))
+                .foregroundStyle(Color.orange)
+            FitText(text: audio.errorMessage.isEmpty ? "音频还没准备好" : audio.errorMessage,
+                    font: .system(size: 11), color: Palette.textSub, lines: 2)
+            Spacer(minLength: 4)
+            Button {
+                guard let id = app.currentTrackID else { return }
+                Task { await app.play(trackID: id, queue: app.playQueue, queueName: app.playQueueName) }
+            } label: {
+                FitText(text: "重试", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Palette.primary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Palette.primaryLight)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var titleBlock: some View {

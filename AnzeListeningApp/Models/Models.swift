@@ -169,6 +169,7 @@ final class Plan {
     var endRuleRaw: String
     var isPaused: Bool
     var useDay30: Bool              // 是否开启第 30 天长期巩固
+    var newPerDayRaw: Int?          // 艾宾浩斯：每天新学数量（可选，兼容旧数据）
     var createdAt: Date
 
     init(
@@ -182,6 +183,7 @@ final class Plan {
         endRule: EndRule = .loop,
         isPaused: Bool = false,
         useDay30: Bool = false,
+        newPerDay: Int = 3,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -194,12 +196,19 @@ final class Plan {
         self.endRuleRaw = endRule.rawValue
         self.isPaused = isPaused
         self.useDay30 = useDay30
+        self.newPerDayRaw = newPerDay
         self.createdAt = createdAt
     }
 
     var mode: PlanMode {
         get { PlanMode(rawValue: modeRaw) ?? .manual }
         set { modeRaw = newValue.rawValue }
+    }
+
+    /// 每天新学数量（艾宾浩斯分批用），旧数据缺省 3 首。
+    var newPerDay: Int {
+        get { max(newPerDayRaw ?? 3, 1) }
+        set { newPerDayRaw = max(newValue, 1) }
     }
 
     var endRule: EndRule {

@@ -172,6 +172,7 @@ final class NetdiskService: ObservableObject {
         var request = URLRequest(url: url)
         request.setValue("pan.baidu.com", forHTTPHeaderField: "Referer")
         request.setValue("ndisk", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
         let (data, _) = try await session.data(for: request)
         let decoded = try JSONDecoder().decode(MetaResponse.self, from: data)
         guard decoded.errno == 0, let link = decoded.list?.first?.dlink, !link.isEmpty else {
@@ -187,28 +188,26 @@ final class NetdiskService: ObservableObject {
         return dlinkURL
     }
 
-    /// 百度 dlink 是 302 跳转链接。用 URLSession 先拿到最终 CDN 地址，
-    /// AVPlayer 直接播最终地址，避免重定向后 User-Agent/Referer 丢失导致 403。
-    private func resolvePlayableURL(_ url: URL) async -> URL {
-        var head = URLRequest(url: url)
-        head.httpMethod = "HEAD"
-        head.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
-        head.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+    /// 百度 dlink 是 302 跳转链接。用 URLSession 跟随跳转拿到最终 CDN 地址，
+    /// 交给 AVPlayer 直接播（CDN 直链带签名，通常不需要额外 header），
+    /// 这样最稳、起播最快；失败再退回 StreamResourceLoader 注入 header 的方式。
+    func resolvePlayableURL(_ url: URL) async -> URL {
+        // 先用 Range GET 走一遍 302（HEAD 常被百度拒绝）
+        var ranged = URLRequest(url: url)
+        ranged.httpMethod = "GET"
+        ranged.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
+        ranged.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+        ranged.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        ranged.timeoutInterval = 10
         do {
-            let (_, response) = try await session.data(for: head)
-            return response.url ?? url
-        } catch {
-            var ranged = URLRequest(url: url)
-            ranged.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
-            ranged.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
-            ranged.setValue("bytes=0-1", forHTTPHeaderField: "Range")
-            do {
-                let (_, response) = try await session.data(for: ranged)
-                return response.url ?? url
-            } catch {
-                return url
+            let (_, response) = try await session.data(for: ranged)
+            if let final = response.url, final.absoluteString != url.absoluteString {
+                return final
             }
+        } catch {
+            logger.error("dlink 跳转解析失败：\(error.localizedDescription)")
         }
+        return url
     }
 
     /// 下载音频到本地 Documents/Audio。返回本地文件名。
