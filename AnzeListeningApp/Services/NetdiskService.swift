@@ -46,44 +46,67 @@ final class NetdiskService: ObservableObject {
     init(auth: BaiduAuth) { self.auth = auth }
 
     /// 列目录。path 为绝对路径，必须在 rootPath 之内。
+    /// 2026-06 后创建的应用，官方推荐 listall 走 /xpan/multimedia；这里新端点优先、老端点兜底。
     func list(path: String = BaiduConfig.rootPath) async throws -> [NetdiskFile] {
         guard let token = try? await auth.ensureValidToken() else { throw NetdiskError.authRequired }
-        var comps = URLComponents(string: "https://pan.baidu.com/rest/2.0/xpan/file")!
-        comps.queryItems = [
-            URLQueryItem(name: "method", value: "listall"),
-            URLQueryItem(name: "access_token", value: token),
-            URLQueryItem(name: "dir", value: path),
-            URLQueryItem(name: "order", value: "name"),
-            URLQueryItem(name: "desc", value: "0"),
-            URLQueryItem(name: "start", value: "0"),
-            URLQueryItem(name: "limit", value: "1000"),
-            URLQueryItem(name: "web", value: "1")
-        ]
-        guard let url = comps.url else { throw NetdiskError.invalidURL }
-        let (data, _) = try await session.data(for: URLRequest(url: url))
-        let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
-        guard decoded.errno == 0 else { throw NetdiskError.api("errno \(decoded.errno)") }
 
-        let files = (decoded.list ?? []).compactMap { item -> NetdiskFile? in
-            let isDir = item.isdir == 1
-            if !isDir {
-                let ext = (item.name as NSString).pathExtension.lowercased()
-                guard audioExts.contains(ext) else { return nil }  // 只留音频
+        let endpoints = [
+            "https://pan.baidu.com/rest/2.0/xpan/multimedia",
+            "https://pan.baidu.com/rest/2.0/xpan/file"
+        ]
+        var lastError: String = ""
+        for endpoint in endpoints {
+            var comps = URLComponents(string: endpoint)!
+            comps.queryItems = [
+                URLQueryItem(name: "method", value: "listall"),
+                URLQueryItem(name: "access_token", value: token),
+                URLQueryItem(name: "dir", value: path),
+                URLQueryItem(name: "order", value: "name"),
+                URLQueryItem(name: "desc", value: "0"),
+                URLQueryItem(name: "start", value: "0"),
+                URLQueryItem(name: "limit", value: "1000"),
+                URLQueryItem(name: "web", value: "1")
+            ]
+            guard let url = comps.url else { continue }
+            do {
+                let (data, urlResponse) = try await session.data(for: URLRequest(url: url))
+                let status = (urlResponse as? HTTPURLResponse)?.statusCode ?? -1
+                // 防御性解码：百度在不同错误/目录状态下返回字段不一致，字段全部可选，避免整体解码失败
+                let decoded: ListResponse
+                do {
+                    decoded = try JSONDecoder().decode(ListResponse.self, from: data)
+                } catch {
+                    let raw = String(data: data, encoding: .utf8) ?? "(非文本响应)"
+                    lastError = "解析失败(HTTP \(status))：\(error.localizedDescription)｜原始：\(String(raw.prefix(120)))"
+                    continue
+                }
+                guard decoded.errno == 0 else {
+                    lastError = "errno \(decoded.errno ?? -1)：\(decoded.errorMsg ?? "未知错误")"
+                    continue
+                }
+                let files = (decoded.list ?? []).compactMap { item -> NetdiskFile? in
+                    guard let name = item.name, let p = item.path, let fsID = item.fs_id else { return nil }
+                    let isDir = item.isdir == 1
+                    if !isDir {
+                        let ext = (name as NSString).pathExtension.lowercased()
+                        guard self.audioExts.contains(ext) else { return nil }  // 只留音频
+                    }
+                    return NetdiskFile(
+                        id: String(fsID), name: name, path: p, isDir: isDir,
+                        size: item.size ?? 0, blockDuration: item.duration
+                    )
+                }
+                // 文件夹在前，音频在后；各自按名称排序
+                return files.sorted { a, b in
+                    if a.isDir != b.isDir { return a.isDir }
+                    return a.name.localizedStandardCompare(b.name) == .orderedAscending
+                }
+            } catch {
+                lastError = "网络错误：\(error.localizedDescription)"
+                continue
             }
-            return NetdiskFile(
-                id: String(item.fs_id),
-                name: item.name,
-                path: item.path,
-                isDir: isDir,
-                size: item.size ?? 0,
-                blockDuration: item.duration
-            )
         }
-        // 文件夹在前，音频在后；各自按名称排序
-        return files.sorted { a, b in
-            if a.isDir != b.isDir { return a.isDir }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        throw NetdiskError.api(lastError.isEmpty ? "目录读取失败" : lastError)
     }
 
     /// 拿下载链接。注意：返回的是跳转链接，不是直链；播放前需实测 AVPlayer 能否拉流。
@@ -162,15 +185,25 @@ final class NetdiskService: ObservableObject {
 // MARK: - API JSON 结构
 
 private struct ListResponse: Decodable {
-    let errno: Int
+    // 百度在 token 失效/目录不存在时可能只返回 error_msg 或 error_code，
+    // 且不返回 errno/list，所以全部设为可选，避免 keyNotFound 崩溃。
+    let errno: Int?
     let list: [ListFile]?
+    let errorMsg: String?
+    let errorCode: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case errno, list
+        case errorMsg = "error_msg"
+        case errorCode = "error_code"
+    }
 }
 
 private struct ListFile: Decodable {
-    let fs_id: Int64
-    let name: String
-    let path: String
-    let isdir: Int
+    let fs_id: Int64?
+    let name: String?
+    let path: String?
+    let isdir: Int?
     let size: Int64?
     let duration: Int?
 }
