@@ -115,8 +115,6 @@ final class AppState: ObservableObject {
     private var pendingSeconds: [UUID: TimeInterval] = [:]
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
-    /// 本地文件损坏后只自动重下一次，避免死循环
-    private var didAutoRetry = false
 
     /// 本地音频缓存（下载 + 已下载管理）
     let cache = AudioCache.shared
@@ -147,36 +145,28 @@ final class AppState: ObservableObject {
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
         }
-        // 播放器报错：提示。只有 AVFoundation 明确解码失败才认定本地文件坏了。
-        audio.onPlaybackError = { [weak self] message, fileSuspect in
+        // 播放器报错：只提示，**绝不自动删缓存**。
+        // 旧版"解码失败就删文件并自动重下"是死循环的另一半：
+        // 一次偶发的加载失败 → 好文件被删 → 重下 → 再失败 → 再删……
+        // 家长要重下可以点播放页的「重新下载」，那才是明确的意图。
+        audio.onPlaybackError = { [weak self] message, _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.toast("播放失败：\(message)")
-                // 加载超时（fileSuspect == false）不算文件坏，绝不能删缓存，
-                // 否则刚下好的好文件会被删掉，陷入"删了重下、下完再删"的死循环。
-                guard fileSuspect else { return }
-                // 本地文件确实坏了：删掉并自动重新下载一次，只重试一次避免死循环
-                if self.invalidateCurrentCache(), !self.didAutoRetry {
-                    self.didAutoRetry = true
-                    if let id = self.currentTrackID {
-                        await self.play(trackID: id, queue: self.playQueue,
-                                        queueName: self.playQueueName, openPlayer: false)
-                    }
-                }
             }
         }
     }
 
-    /// 本地文件损坏时清掉缓存，避免一直重试同一个坏文件。返回是否真的删掉了。
-    @discardableResult
-    private func invalidateCurrentCache() -> Bool {
-        guard let id = currentTrackID,
-              let track = self.track(byID: id),
-              let name = track.localFileName else { return false }
-        cache.remove(fileName: name)
-        track.localFileName = nil
-        try? context?.save()
-        return true
+    /// 家长明确要求重新下载当前音频：删掉本地文件后重播。
+    /// 只有这个入口会删缓存 —— 自动流程一律不删。
+    func redownload(trackID: UUID) async {
+        guard let track = self.track(byID: trackID) else { return }
+        if let name = track.localFileName {
+            cache.remove(fileName: name)
+            track.localFileName = nil
+            try? context?.save()
+        }
+        await play(trackID: trackID, queue: playQueue, queueName: playQueueName)
     }
 
     // MARK: - 基础查询
@@ -983,7 +973,6 @@ final class AppState: ObservableObject {
         if let oldID = currentTrackID, oldID != trackID {
             flushPlayEvent(trackID: oldID, completed: false)
         }
-        if currentTrackID != trackID { didAutoRetry = false }
 
         let title = track.title
 
@@ -1036,17 +1025,18 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 本地可播放文件：命中缓存直接返回；否则下载（进度 0...1）。
-    /// 缓存命中时还会做一次 AVFoundation 深度校验：魔数像音频不代表真的能播，
-    /// 半截文件同样能过魔数检查，直接喂给播放器只会得到 -11800。
+    /// 本地可播放文件：命中缓存**直接返回**；否则下载（进度 0...1）。
+    ///
+    /// 关键：**命中缓存绝不删文件、绝不重新下载**。
+    /// 旧版在这里做 AVFoundation 深度校验，校验不过就删文件重下，
+    /// 而那个校验会把正常 mp3 误判为不可播 —— 于是"已下载的音频一点播放
+    /// 就被删掉重下，下完还是播不了"，正是家长反馈的现象。
     func localFileURL(trackID: UUID, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
         guard let track = self.track(byID: trackID) else {
             throw NetdiskError.api("音频记录不存在")
         }
         if let name = track.localFileName, let cached = cache.cachedURL(fileName: name) {
-            if await AudioCache.isPlayableAsset(cached) { return cached }
-            // 缓存里的文件真的播不了：删掉，走下面的重新下载
-            cache.remove(fileName: name)
+            return cached
         }
         guard let fsID = track.fsID, !fsID.isEmpty else {
             throw NetdiskError.api("缺少网盘标识，请从资源库重新添加")
@@ -1055,6 +1045,7 @@ final class AppState: ObservableObject {
         let netdisk = self.netdisk
         let url = try await cache.ensureLocal(
             fileName: fileName,
+            expectedSize: track.fileSize,
             remoteURL: { try await netdisk.downloadLink(fsID: fsID) },
             onProgress: onProgress
         )
@@ -1071,6 +1062,7 @@ final class AppState: ObservableObject {
         let netdisk = self.netdisk
         let url = try await cache.ensureLocal(
             fileName: fileName,
+            expectedSize: file.size,
             remoteURL: { try await netdisk.downloadLink(fsID: file.id) },
             onProgress: onProgress
         )

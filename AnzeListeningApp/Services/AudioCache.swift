@@ -1,5 +1,4 @@
 import Foundation
-import AVFoundation
 import OSLog
 
 /// 音频本地缓存。
@@ -102,18 +101,32 @@ final class AudioCache: ObservableObject {
         return false
     }
 
-    /// 深度校验：AVFoundation 真的能读出音轨和时长吗？
-    /// 魔数只能证明"开头像音频"，截断的半截文件同样能过；
-    /// 只有这里返回 true 才允许拿去播放，否则播放器会以 -11800 直接失败。
-    nonisolated static func isPlayableAsset(_ url: URL) async -> Bool {
-        let asset = AVURLAsset(url: url)
-        do {
-            let tracks = try await asset.loadTracks(withMediaType: .audio)
-            guard !tracks.isEmpty else { return false }
-            let duration = try await asset.load(.duration)
-            return duration.seconds.isFinite && duration.seconds > 0
-        } catch {
-            return false
+    /// 校验下载结果。返回 nil 表示合格。
+    ///
+    /// 只用「大小 + 文件头魔数 + 与网盘登记大小对比」这类确定性判断。
+    /// **绝不再用 AVFoundation 试播当门槛** —— 实测它会把完全正常的 mp3 判成不可播，
+    /// 而旧代码据此删文件，于是「已下载的音频一点播放就被删掉重下，下完还是播不了」。
+    nonisolated static func validate(_ url: URL, expectedSize: Int64) -> AudioCacheError? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value else {
+            return .invalidFile
+        }
+        guard size > 2048 else { return .invalidFile }
+        guard looksLikeAudio(url) else { return .notAudio }
+        // 网盘登记了大小就必须是完整文件（留 2% 容差给 ID3/封面等尾部差异）
+        if expectedSize > 0, size < Int64(Double(expectedSize) * 0.98) {
+            return .truncated(got: size, expected: expectedSize)
+        }
+        return nil
+    }
+
+    /// 把校验合格的临时文件原子替换成正式文件
+    nonisolated static func commit(staging: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: destination)
         }
     }
 
@@ -131,11 +144,13 @@ final class AudioCache: ObservableObject {
     /// 确保本地有这份音频；没有就下载。
     /// - Parameters:
     ///   - fileName: 目标文件名（不含目录）——**去重与进度都以它为 key**
+    ///   - expectedSize: 网盘登记的文件大小（字节）。>0 时用于判断是否下完整。
     ///   - remoteURL: 延迟获取真实下载地址（dlink），只有真要下载时才会调用
     ///   - onProgress: 0...1 进度回调（主线程）。后加入的调用方同样能收到进度。
-    /// - Returns: 本地文件 URL（已通过可播性校验）
+    /// - Returns: 本地文件 URL（已通过完整性校验）
     func ensureLocal(
         fileName: String,
+        expectedSize: Int64 = 0,
         remoteURL: @escaping @MainActor () async throws -> URL,
         onProgress: ((Double) -> Void)? = nil
     ) async throws -> URL {
@@ -153,7 +168,7 @@ final class AudioCache: ObservableObject {
         }
 
         let task = Task<URL, Error> { @MainActor in
-            try await self.performDownload(fileName: name, remoteURL: remoteURL)
+            try await self.performDownload(fileName: name, expectedSize: expectedSize, remoteURL: remoteURL)
         }
         inFlight[name] = task
         defer { inFlight[name] = nil }
@@ -167,6 +182,7 @@ final class AudioCache: ObservableObject {
 
     private func performDownload(
         fileName: String,
+        expectedSize: Int64,
         remoteURL: @escaping @MainActor () async throws -> URL
     ) async throws -> URL {
         try ensureDirectory()
@@ -180,25 +196,30 @@ final class AudioCache: ObservableObject {
         let remote = try await remoteURL()
         let dest = Self.directory.appendingPathComponent(fileName)
         // 注意：这里**不能**预先删 dest —— 可能有播放器正读着它。
-        // 替换动作放在 FileDownloader 拿到完整临时文件之后原子完成。
+        // 替换动作放在拿到完整临时文件并校验通过之后原子完成。
 
         logger.info("开始下载：\(fileName, privacy: .public)")
 
         var lastError: Error = AudioCacheError.invalidFile
         // 百度 CDN 对 header 敏感：官方 UA → 浏览器 UA，各试一次
         for headers in [AudioCache.panHeaders, AudioCache.browserHeaders] {
+            // 每次尝试都下到独立的临时文件，校验不过就丢弃，
+            // **绝不动已经存在的正式文件**（它可能正是家长已经下好、正在播的那一份）。
+            let staging = Self.directory.appendingPathComponent(".\(UUID().uuidString).part")
             do {
-                try await runDownload(remote: remote, dest: dest, fileName: fileName, headers: headers)
-                if let url = cachedURL(fileName: fileName), await AudioCache.isPlayableAsset(url) {
-                    logger.info("下载完成且可播：\(fileName, privacy: .public)")
-                    return url
+                try await runDownload(remote: remote, dest: staging, fileName: fileName, headers: headers)
+                if let problem = Self.validate(staging, expectedSize: expectedSize) {
+                    lastError = problem
+                    try? FileManager.default.removeItem(at: staging)
+                    logger.error("下载结果不合格：\(problem.errorDescription ?? "", privacy: .public)")
+                    continue
                 }
-                // 下完了却不是可播音频：大概是错误页或半截文件，换 header 再试
-                lastError = AudioCacheError.notAudio
-                try? FileManager.default.removeItem(at: dest)
+                try Self.commit(staging: staging, to: dest)
+                logger.info("下载完成：\(fileName, privacy: .public)")
+                return dest
             } catch {
                 lastError = error
-                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.removeItem(at: staging)
                 logger.error("下载失败：\(error.localizedDescription, privacy: .public)")
             }
         }
@@ -247,6 +268,7 @@ final class AudioCache: ObservableObject {
 enum AudioCacheError: LocalizedError {
     case invalidFile
     case notAudio
+    case truncated(got: Int64, expected: Int64)
     case http(Int)
     case cancelled
 
@@ -254,6 +276,10 @@ enum AudioCacheError: LocalizedError {
         switch self {
         case .invalidFile: return "音频文件不完整，请重试"
         case .notAudio: return "下载到的不是可播放的音频，链接可能已过期，请重新连接百度网盘后再试"
+        case .truncated(let got, let expected):
+            let gotMB = String(format: "%.1f", Double(got) / 1024 / 1024)
+            let expMB = String(format: "%.1f", Double(expected) / 1024 / 1024)
+            return "音频只下到 \(gotMB) MB（应为 \(expMB) MB），网络中断了，请重试"
         case .http(let code):
             if code == 403 { return "没有权限访问这个音频（403），请重新连接百度网盘" }
             if code == 401 { return "网盘登录已过期，请重新连接百度网盘" }
@@ -340,23 +366,14 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
                 return
             }
         }
-        // 先搬到同目录的临时名，再原子替换目标，避免播放器读到写了一半的文件
-        let staging = destination.deletingLastPathComponent()
-            .appendingPathComponent(".\(UUID().uuidString).part")
-        do {
-            try FileManager.default.moveItem(at: location, to: staging)
-        } catch {
-            finish(.failure(AudioCacheError.invalidFile))
-            return
-        }
+        // destination 现在是调用方给定的**独立临时文件**（.uuid.part），
+        // 校验与替换成正式文件由 AudioCache 负责，这里只负责把数据落到位。
         do {
             if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
-            } else {
-                try FileManager.default.moveItem(at: staging, to: destination)
+                try FileManager.default.removeItem(at: destination)
             }
+            try FileManager.default.moveItem(at: location, to: destination)
         } catch {
-            try? FileManager.default.removeItem(at: staging)
             finish(.failure(AudioCacheError.invalidFile))
             return
         }

@@ -95,10 +95,10 @@ struct PlayerView: View {
                         .progressViewStyle(.linear)
                         .tint(Palette.primary)
                         .frame(width: 160)
-                    FitText(text: "正在缓存音频 \(Int(app.downloadProgress * 100))%",
+                    FitText(text: "正在下载音频 \(Int(app.downloadProgress * 100))%",
                             font: .system(size: 12, weight: .semibold), color: Palette.primaryDark,
                             lines: 1, alignment: .center)
-                    FitText(text: "首次播放需要先下载，之后秒开",
+                    FitText(text: "下载完成后自动播放，之后都是秒开",
                             font: .system(size: 10), color: Palette.textSub, lines: 1, alignment: .center)
                 }
             } else if hasFailure {
@@ -317,9 +317,19 @@ struct PlayerView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                FitText(text: "首次播放需先下载整首音频，请保持网络畅通",
-                        font: .system(size: 10), color: Palette.textSub, lines: 2)
+                Button { redownload() } label: {
+                    FitText(text: "重新下载", font: .system(size: 11, weight: .bold),
+                            color: Palette.primary, lines: 1)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Palette.surface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Palette.primary, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
             }
+            FitText(text: "「重新加载」直接再试一次；「重新下载」会删掉本地文件重新下",
+                    font: .system(size: 10), color: Palette.textSub, lines: 2)
         }
         .padding(12)
         .background(Palette.primaryLight)
@@ -331,6 +341,13 @@ struct PlayerView: View {
         app.playFailure = ""
         audio.errorMessage = ""
         Task { await app.play(trackID: id, queue: app.playQueue, queueName: app.playQueueName) }
+    }
+
+    private func redownload() {
+        guard let id = app.currentTrackID else { return }
+        app.playFailure = ""
+        audio.errorMessage = ""
+        Task { await app.redownload(trackID: id) }
     }
 
     // MARK: - 播放列表
