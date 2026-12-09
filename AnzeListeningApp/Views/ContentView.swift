@@ -4,8 +4,10 @@ import SwiftData
 struct ContentView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.scenePhase) private var scenePhase
+    /// 浮窗是否展开成小卡片
+    @State private var miniExpanded = false
 
-    /// 迷你播放条：只要选过音频就一直在
+    /// 迷你播放浮窗：只要选过音频就一直在
     private var showMiniPlayer: Bool { app.currentTrackID != nil }
 
     var body: some View {
@@ -31,6 +33,9 @@ struct ContentView: View {
                 app.loadDailySeconds()
             }
         }
+        .onChange(of: app.currentTrackID) { _, id in
+            if id == nil { miniExpanded = false }
+        }
         .fullScreenCover(isPresented: $app.showingPlayer) {
             PlayerView(audio: app.audio).environmentObject(app)
         }
@@ -45,7 +50,7 @@ struct ContentView: View {
                     .background(Palette.text.opacity(0.92))
                     .clipShape(Capsule())
                     .padding(.horizontal, 32)
-                    .padding(.bottom, showMiniPlayer ? 118 : 64)
+                    .padding(.bottom, 64)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .allowsHitTesting(false)
             }
@@ -53,95 +58,192 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.2), value: app.toastMessage)
     }
 
-    /// 迷你播放条用 safeAreaInset 挂在每个 Tab 内容的底部。
-    /// TabView 内容的安全区已经排除了 Tab 栏，所以这条永远落在 Tab 栏「上方」，
-    /// 既不会遮挡 Tab 栏，也不用魔法数字去抬高。
+    /// 每个 Tab 内容底部挂一个**圆形浮窗**（默认收起成右下角小圆钮）。
+    ///
+    /// 为什么不再用横条：横条会横向占满底部，把页面最下面一排按钮整条盖住
+    /// （设置页的「可用倍速」就是这样被挡的）。
+    /// 收起时只是一个 52pt 的圆钮，落在右下角，页面按钮基本不受影响；
+    /// 需要控制时点一下展开成小卡片，用完再点收起。
     @ViewBuilder
     private func tabRoot<V: View>(_ content: V) -> some View {
         content
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottomTrailing) {
                 if showMiniPlayer {
-                    MiniPlayerBar(audio: app.audio)
+                    FloatingPlayer(audio: app.audio, expanded: $miniExpanded)
                         .environmentObject(app)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 12)
+                        .transition(.scale(scale: 0.6, anchor: .bottomTrailing).combined(with: .opacity))
                 }
+            }
+            // 底部留出浮窗高度，滚动内容不会被圆钮压住最后一行
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear.frame(height: showMiniPlayer ? 68 : 0)
             }
     }
 }
 
-// MARK: - 悬浮迷你播放条（贴在 Tab 栏上方，点击进全屏播放页）
+// MARK: - 圆形播放浮窗
+//
+// 两种形态：
+// 1. 收起 —— 右下角一个 52pt 圆钮，显示播放/暂停，下载中显示进度环。
+// 2. 展开 —— 点圆钮后弹出的小卡片：歌名、进度、上一首/播放/下一首、收起。
+// 点卡片标题区进全屏播放页。两种形态都不横向占满，不遮挡页面按钮。
 
-struct MiniPlayerBar: View {
+struct FloatingPlayer: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var audio: AudioEngine
+    @Binding var expanded: Bool
 
     private var title: String {
         let value = audio.currentTrackTitle
         return value.isEmpty ? "正在播放" : value
     }
     private var isPlaying: Bool { audio.status == .playing }
+    private var busy: Bool { app.preparing || audio.isLoading }
     private var progress: CGFloat {
         guard audio.duration > 0 else { return 0 }
         return CGFloat(min(max(audio.currentTime / audio.duration, 0), 1))
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Palette.primaryLight)
-                Image(systemName: "waveform")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Palette.primary)
-            }
-            .frame(width: 38, height: 38)
+        Group {
+            if expanded { card } else { knob }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: expanded)
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                FitText(text: title, font: .system(size: 13, weight: .semibold), lines: 1)
-                if app.preparing {
-                    FitText(text: "下载音频 \(Int(app.downloadProgress * 100))%",
-                            font: .system(size: 10), color: Palette.primary, lines: 1)
+    // MARK: 收起：圆形图标
+
+    private var knob: some View {
+        Button { expanded = true } label: {
+            ZStack {
+                Circle().fill(Palette.primary)
+                if busy {
+                    // 下载/加载中：环形进度
+                    Circle()
+                        .stroke(Color.white.opacity(0.3), lineWidth: 3)
+                        .frame(width: 40, height: 40)
+                    Circle()
+                        .trim(from: 0, to: max(0.04, app.preparing ? app.downloadProgress : 0.04))
+                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
                 } else {
-                    FitText(text: app.playQueueName.isEmpty ? "安泽听力宝" : app.playQueueName,
-                            font: .system(size: 10), color: Palette.textSub, lines: 1)
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(.white)
                 }
             }
+            .frame(width: 52, height: 52)
+            .shadow(color: Palette.primary.opacity(0.35), radius: 10, x: 0, y: 4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("展开播放控制")
+    }
 
-            Spacer(minLength: 4)
+    // MARK: 展开：小卡片
 
-            if app.preparing || audio.isLoading {
-                ProgressView().scaleEffect(0.75).frame(width: 34, height: 34)
-            } else {
-                Button { audio.toggle() } label: {
+    private var card: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button { app.showingPlayer = true } label: {
+                    HStack(spacing: 9) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Palette.primaryLight)
+                            Image(systemName: "waveform")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(Palette.primary)
+                        }
+                        .frame(width: 34, height: 34)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            FitText(text: title, font: .system(size: 13, weight: .semibold), lines: 1)
+                            if app.preparing {
+                                FitText(text: "下载音频 \(Int(app.downloadProgress * 100))%",
+                                        font: .system(size: 10), color: Palette.primary, lines: 1)
+                            } else {
+                                FitText(text: app.playQueueName.isEmpty ? "安泽听力宝" : app.playQueueName,
+                                        font: .system(size: 10), color: Palette.textSub, lines: 1)
+                            }
+                        }
+                        Spacer(minLength: 2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开播放页")
+
+                Button { expanded = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Palette.textSub)
+                        .frame(width: 28, height: 28)
+                        .background(Palette.appBg)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起")
+            }
+
+            // 进度条
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Palette.line).frame(height: 4)
+                    Capsule().fill(Palette.primary)
+                        .frame(width: max(geo.size.width * progress, 0), height: 4)
+                }
+            }
+            .frame(height: 4)
+
+            HStack(spacing: 0) {
+                Button { app.playPrevious() } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("上一首")
+
+                Spacer(minLength: 0)
+
+                Button { if !busy { audio.toggle() } } label: {
                     ZStack {
                         Circle().fill(Palette.primary)
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
+                        if busy {
+                            ProgressView().tint(.white).scaleEffect(0.7)
+                        } else {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
                     }
-                    .frame(width: 32, height: 32)
+                    .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isPlaying ? "暂停" : "播放")
+
+                Spacer(minLength: 0)
+
+                Button { app.playNext() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("下一首")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            ZStack(alignment: .bottomLeading) {
-                Palette.surface
-                GeometryReader { geo in
-                    Rectangle().fill(Palette.primary.opacity(0.9))
-                        .frame(width: geo.size.width * progress, height: 2)
-                }
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 3)
-        .contentShape(Rectangle())
-        .onTapGesture { app.showingPlayer = true }
-        .accessibilityAddTraits(.isButton)
+        .padding(12)
+        .frame(width: 248)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.14), radius: 16, x: 0, y: 6)
     }
 }
