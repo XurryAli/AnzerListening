@@ -46,46 +46,78 @@ final class NetdiskService: ObservableObject {
     init(auth: BaiduAuth) { self.auth = auth }
 
     /// 列目录。path 为绝对路径，必须在 rootPath 之内。
-    /// 2026-06 后创建的应用，官方推荐 listall 走 /xpan/multimedia；这里新端点优先、老端点兜底。
+    /// 百度的递归接口 listall 使用 path 参数（不是 dir）；老接口 list 使用 dir。
+    /// 这里按可用性依次尝试，避免某个端点/参数不兼容导致整个资源库为空。
     func list(path: String = BaiduConfig.rootPath) async throws -> [NetdiskFile] {
         guard let token = try? await auth.ensureValidToken() else { throw NetdiskError.authRequired }
 
-        let endpoints = [
-            "https://pan.baidu.com/rest/2.0/xpan/multimedia",
-            "https://pan.baidu.com/rest/2.0/xpan/file"
+        let listallExtras: [URLQueryItem] = [
+            URLQueryItem(name: "recursion", value: "0"),
+            URLQueryItem(name: "start", value: "0"),
+            URLQueryItem(name: "limit", value: "1000")
         ]
-        var lastError: String = ""
-        for endpoint in endpoints {
-            var comps = URLComponents(string: endpoint)!
+        let candidates: [ListRequest] = [
+            // 新应用推荐：/xpan/multimedia?method=listall&path=...
+            ListRequest(endpoint: "https://pan.baidu.com/rest/2.0/xpan/multimedia",
+                        method: "listall", pathKey: "path", path: path, extras: listallExtras),
+            // 老接口兜底：/xpan/file?method=list&dir=...
+            ListRequest(endpoint: "https://pan.baidu.com/rest/2.0/xpan/file",
+                        method: "list", pathKey: "dir", path: path,
+                        extras: [
+                            URLQueryItem(name: "start", value: "0"),
+                            URLQueryItem(name: "limit", value: "1000"),
+                            URLQueryItem(name: "order", value: "name"),
+                            URLQueryItem(name: "desc", value: "0"),
+                            URLQueryItem(name: "web", value: "1")
+                        ]),
+            // 部分应用只支持递归列举；允许递归作为最后兜底
+            ListRequest(endpoint: "https://pan.baidu.com/rest/2.0/xpan/multimedia",
+                        method: "listall", pathKey: "path", path: path,
+                        extras: [
+                            URLQueryItem(name: "recursion", value: "1"),
+                            URLQueryItem(name: "start", value: "0"),
+                            URLQueryItem(name: "limit", value: "1000")
+                        ]),
+            // 兼容旧版本误用 dir 的调用方式
+            ListRequest(endpoint: "https://pan.baidu.com/rest/2.0/xpan/multimedia",
+                        method: "listall", pathKey: "dir", path: path, extras: listallExtras)
+        ]
+
+        var failures: [String] = []
+        for candidate in candidates {
+            guard var comps = URLComponents(string: candidate.endpoint) else { continue }
             comps.queryItems = [
-                URLQueryItem(name: "method", value: "listall"),
+                URLQueryItem(name: "method", value: candidate.method),
                 URLQueryItem(name: "access_token", value: token),
-                URLQueryItem(name: "dir", value: path),
-                URLQueryItem(name: "order", value: "name"),
-                URLQueryItem(name: "desc", value: "0"),
-                URLQueryItem(name: "start", value: "0"),
-                URLQueryItem(name: "limit", value: "1000"),
-                URLQueryItem(name: "web", value: "1")
-            ]
+                URLQueryItem(name: candidate.pathKey, value: candidate.path)
+            ] + candidate.extras
             guard let url = comps.url else { continue }
+
+            var request = URLRequest(url: url)
+            request.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
+
             do {
-                let (data, urlResponse) = try await session.data(for: URLRequest(url: url))
+                let (data, urlResponse) = try await session.data(for: request)
                 let status = (urlResponse as? HTTPURLResponse)?.statusCode ?? -1
-                // 防御性解码：百度在不同错误/目录状态下返回字段不一致，字段全部可选，避免整体解码失败
+                let raw = String(data: data, encoding: .utf8) ?? ""
                 let decoded: ListResponse
                 do {
                     decoded = try JSONDecoder().decode(ListResponse.self, from: data)
                 } catch {
-                    let raw = String(data: data, encoding: .utf8) ?? "(非文本响应)"
-                    lastError = "解析失败(HTTP \(status))：\(error.localizedDescription)｜原始：\(String(raw.prefix(120)))"
+                    failures.append("\(candidate.label) 解析失败(HTTP \(status))：\(error.localizedDescription)｜原始：\(String(raw.prefix(100)))")
                     continue
                 }
-                guard decoded.errno == 0 else {
-                    lastError = "errno \(decoded.errno ?? -1)：\(decoded.errorMsg ?? "未知错误")"
+                let code = decoded.errno ?? decoded.errorCode ?? -1
+                guard code == 0 else {
+                    // 百度 xpan 接口错误字段是 errmsg，老接口有时返回 error_msg
+                    let message = decoded.errmsg ?? decoded.errorMsg ?? (raw.isEmpty ? "未知错误" : String(raw.prefix(100)))
+                    failures.append("\(candidate.label) errno \(code)：\(message)")
                     continue
                 }
                 let files = (decoded.list ?? []).compactMap { item -> NetdiskFile? in
-                    guard let name = item.name, let p = item.path, let fsID = item.fs_id else { return nil }
+                    guard let name = item.name ?? item.serverFileName ?? item.filename,
+                          let p = item.path,
+                          let fsID = item.fs_id else { return nil }
                     let isDir = item.isdir == 1
                     if !isDir {
                         let ext = (name as NSString).pathExtension.lowercased()
@@ -102,11 +134,11 @@ final class NetdiskService: ObservableObject {
                     return a.name.localizedStandardCompare(b.name) == .orderedAscending
                 }
             } catch {
-                lastError = "网络错误：\(error.localizedDescription)"
+                failures.append("\(candidate.label) 网络错误：\(error.localizedDescription)")
                 continue
             }
         }
-        throw NetdiskError.api(lastError.isEmpty ? "目录读取失败" : lastError)
+        throw NetdiskError.api(failures.isEmpty ? "目录读取失败" : failures.joined(separator: "；"))
     }
 
     /// 拿下载链接。注意：返回的是跳转链接，不是直链；播放前需实测 AVPlayer 能否拉流。
@@ -182,18 +214,34 @@ final class NetdiskService: ObservableObject {
     }
 }
 
+// MARK: - 列目录请求变体
+
+private struct ListRequest {
+    let endpoint: String
+    let method: String
+    let pathKey: String
+    let path: String
+    let extras: [URLQueryItem]
+
+    var label: String {
+        let endpointName = (endpoint as NSString).lastPathComponent
+        return "\(endpointName)/\(method)(\(pathKey))"
+    }
+}
+
 // MARK: - API JSON 结构
 
 private struct ListResponse: Decodable {
-    // 百度在 token 失效/目录不存在时可能只返回 error_msg 或 error_code，
-    // 且不返回 errno/list，所以全部设为可选，避免 keyNotFound 崩溃。
+    // 百度 xpan 接口常见错误字段为 errmsg；老接口可能返回 error_msg / error_code。
+    // 字段全部可选，避免任一返回形态导致整体解码失败。
     let errno: Int?
-    let list: [ListFile]?
+    let errmsg: String?
     let errorMsg: String?
     let errorCode: Int?
+    let list: [ListFile]?
 
     enum CodingKeys: String, CodingKey {
-        case errno, list
+        case errno, list, errmsg
         case errorMsg = "error_msg"
         case errorCode = "error_code"
     }
@@ -202,10 +250,17 @@ private struct ListResponse: Decodable {
 private struct ListFile: Decodable {
     let fs_id: Int64?
     let name: String?
+    let serverFileName: String?
+    let filename: String?
     let path: String?
     let isdir: Int?
     let size: Int64?
     let duration: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case fs_id, name, filename, path, isdir, size, duration
+        case serverFileName = "server_filename"
+    }
 }
 
 private struct MetaResponse: Decodable {
