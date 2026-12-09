@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+build/
+*.xcarchive
+
+# 打包产物
+Payload/
+*.ipa
+*.dSYM.zip
+
+# 本地临时
+*.log

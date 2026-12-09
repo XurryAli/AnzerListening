@@ -59,6 +59,44 @@ jobs:
           echo "---- 可用 scheme ----"
           xcodebuild -list -project "$PROJ"
 
+      - name: 防泄漏检查（仓库里必须是空占位符）
+        run: |
+          set -e
+          FILE="$GITHUB_WORKSPACE/AnzeListeningApp/Services/BaiduSecrets.swift"
+          if [ ! -f "$FILE" ]; then
+            echo "::error::缺少 AnzeListeningApp/Services/BaiduSecrets.swift"
+            exit 1
+          fi
+          # 提交版本里三个字段必须都是空字符串，否则说明有人把真实凭证提交了
+          if grep -Eq 'static let (appKey|appID|secretKey) = "[^"]+"' "$FILE"; then
+            echo "::error::BaiduSecrets.swift 里出现了非空凭证，疑似泄漏！请改成空字符串后重新提交。"
+            exit 1
+          fi
+          echo "✓ 仓库中的凭证文件是空占位符"
+
+      - name: 注入百度凭证（来自 GitHub Secrets）
+        env:
+          BAIDU_APP_KEY: ${{ secrets.BAIDU_APP_KEY }}
+          BAIDU_APP_ID: ${{ secrets.BAIDU_APP_ID }}
+          BAIDU_SECRET_KEY: ${{ secrets.BAIDU_SECRET_KEY }}
+        run: |
+          set -e
+          FILE="$GITHUB_WORKSPACE/AnzeListeningApp/Services/BaiduSecrets.swift"
+          if [ -z "$BAIDU_APP_KEY" ] || [ -z "$BAIDU_APP_ID" ] || [ -z "$BAIDU_SECRET_KEY" ]; then
+            echo "::warning::未设置 BAIDU_APP_KEY / BAIDU_APP_ID / BAIDU_SECRET_KEY，本次编译出的 App 无法连接百度网盘"
+            echo "设置入口：仓库 Settings → Secrets and variables → Actions → New repository secret"
+          fi
+          {
+            printf '// 本文件由 GitHub Actions 在编译前自动生成，请勿手工提交真实凭证。\n'
+            printf 'import Foundation\n\n'
+            printf 'enum BaiduSecrets {\n'
+            printf '    static let appKey = "%s"\n' "$BAIDU_APP_KEY"
+            printf '    static let appID = "%s"\n' "$BAIDU_APP_ID"
+            printf '    static let secretKey = "%s"\n' "$BAIDU_SECRET_KEY"
+            printf '}\n'
+          } > "$FILE"
+          echo "✓ 已注入凭证（AppKey 长度 ${#BAIDU_APP_KEY}，AppID 长度 ${#BAIDU_APP_ID}，SecretKey 长度 ${#BAIDU_SECRET_KEY}）"
+
       - name: 同步 Swift 文件到 Xcode 工程
         run: python3 "$GITHUB_WORKSPACE/.github/sync_pbxproj.py" "$GITHUB_WORKSPACE"
 

@@ -425,22 +425,29 @@ struct ResourceView: View {
                 FitText(text: "连接百度网盘", font: .system(size: 22, weight: .heavy))
                 FitText(text: "只读取 /apps/安泽听力宝/ 目录下的音频",
                         font: .system(size: 13), color: Palette.textSub, alignment: .center)
-                PrimaryButton(title: "连接百度网盘", symbol: "link") {
-                    Task {
-                        do {
-                            let anchor: UIWindow = {
-                                for scene in UIApplication.shared.connectedScenes {
-                                    if let ws = scene as? UIWindowScene, let w = ws.keyWindow { return w }
-                                }
-                                return UIWindow()
-                            }()
-                            try await app.auth.authorize(presentationAnchor: anchor)
-                            await load()
-                            showAuth = false
-                        } catch {
-                            app.toast("授权失败：\(error.localizedDescription)")
+                if BaiduConfig.isConfigured {
+                    PrimaryButton(title: "连接百度网盘", symbol: "link") {
+                        Task {
+                            do {
+                                let anchor: UIWindow = {
+                                    for scene in UIApplication.shared.connectedScenes {
+                                        if let ws = scene as? UIWindowScene, let w = ws.keyWindow { return w }
+                                    }
+                                    return UIWindow()
+                                }()
+                                try await app.auth.authorize(presentationAnchor: anchor)
+                                await load()
+                                showAuth = false
+                            } catch {
+                                app.toast("授权失败：\(error.localizedDescription)")
+                            }
                         }
                     }
+                } else {
+                    FitText(text: "未配置百度网盘凭证",
+                            font: .system(size: 16, weight: .bold), color: Palette.primary, alignment: .center)
+                    FitText(text: "本包编译时没有注入 AppKey / AppID / SecretKey。\n请在 GitHub 仓库 Settings → Secrets and variables → Actions\n添加 BAIDU_APP_KEY、BAIDU_APP_ID、BAIDU_SECRET_KEY 后重新编译。",
+                            font: .system(size: 13), color: Palette.textSub, alignment: .center)
                 }
                 if !app.auth.message.isEmpty {
                     FitText(text: app.auth.message, font: .system(size: 12), color: Palette.textSub)

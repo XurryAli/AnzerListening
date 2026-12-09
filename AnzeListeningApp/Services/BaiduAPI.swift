@@ -8,29 +8,37 @@ import Darwin
 import Glibc
 #endif
 
-// MARK: - 配置（编译前替换为你的百度应用凭证）
+// MARK: - 配置
 //
-// 位置：AnzeListeningApp/Services/BaiduAPI.swift 顶部 Constants
-// ⚠️ 这些值不要提交到公开代码仓库。家用自用可放这里，正式发布建议混淆或服务端中转。
+// 真实凭证放在 `BaiduSecrets.swift`（仓库里只有空占位符），
+// 云端编译时由 GitHub Actions 从仓库 Secrets 注入。这里只做转发。
 
 enum BaiduConfig {
     /// 应用详情里的 AppKey（字母数字混合）——OAuth 的 client_id
-    static let appKey = "iCHskRuzfT2CoRl7ymZoSp8C0BTBBfa2"
+    static var appKey: String { BaiduSecrets.appKey }
     /// 纯数字的 AppID —— OAuth 的 device_id
-    static let appID = "124916243"
+    static var appID: String { BaiduSecrets.appID }
     /// SecretKey —— 换 token 用
-    static let secretKey = "R7sbMyUt0HSTOxacjg0qqZRfSt4XLyx7"
+    static var secretKey: String { BaiduSecrets.secretKey }
     /// 资源根目录（目录名由应用名决定，应用名别改）
     static let rootPath = "/apps/安泽听力宝"
     /// 本地回调（需在应用详情→安全设置→添加 OAuth 授权回调页地址 单独登记）
     static let redirectURI = "http://localhost:8080/callback"
     static let callbackHost = "localhost"
     static let callbackPort: UInt16 = 8080
+
+    /// 凭证是否已注入。仓库里的占位符为空 → false，资源页会提示去配置。
+    static var isConfigured: Bool {
+        !BaiduSecrets.appKey.isEmpty
+            && !BaiduSecrets.appID.isEmpty
+            && !BaiduSecrets.secretKey.isEmpty
+    }
 }
 
 // MARK: - OAuth 错误
 
 enum BaiduAuthError: LocalizedError {
+    case notConfigured
     case noCode
     case stateMismatch
     case tokenFailed(String)
@@ -38,6 +46,7 @@ enum BaiduAuthError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .notConfigured: return "未配置百度网盘凭证（AppKey / AppID / SecretKey）"
         case .noCode: return "授权回调里没有拿到 code"
         case .stateMismatch: return "授权校验失败（state 不匹配）"
         case .tokenFailed(let m): return "换取 token 失败：\(m)"
@@ -65,6 +74,9 @@ final class BaiduAuth: NSObject, ObservableObject {
 
     /// 发起授权。返回后立即在 App 内起本地 HTTP 服务接收回调。
     func authorize(presentationAnchor: ASPresentationAnchor) async throws {
+        // 凭证没注入（仓库占位符为空）就直接拦下，别去撞百度接口
+        guard BaiduConfig.isConfigured else { throw BaiduAuthError.notConfigured }
+
         // 防止上次失败残留的监听占用端口，导致本次授权收不到回调
         callbackListener?.stop()
         callbackListener = nil

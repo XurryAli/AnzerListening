@@ -48,8 +48,8 @@ AnzeListeningApp/
 
 完整图文步骤见 [`免Mac打包安装指南.html`](免Mac打包安装指南.html)。摘要：
 
-1. 填好 `BaiduAPI.swift` 顶部三个百度凭证；
-2. 把整个项目传到 **私有** GitHub 仓库（`SecretKey` 不要进公开仓库）；
+1. 在 GitHub 仓库加 3 个 Secret：`BAIDU_APP_KEY` / `BAIDU_APP_ID` / `BAIDU_SECRET_KEY`；
+2. 把整个项目传到 GitHub 仓库（**可以是公开仓库**，凭证不会进代码）；
 3. 推送后 `.github/workflows/build-unsigned-ipa.yml` 自动在云端编译，约 3–8 分钟；
 4. 在 Actions 页面下载 `AnzeListeningApp-unsigned-IPA` 产物，解压得 `.ipa`；
 5. Windows 上用 **AltStore**（可 Wi-Fi 自动续签）或 **Sideloadly** 填免费 Apple ID 自签安装；
@@ -58,19 +58,48 @@ AnzeListeningApp/
 限制：免费签名 **7 天到期需重签**（数据不丢）、最多 3 台设备；本项目不依赖付费能力，功能完整。
 编译失败时把 Actions 日志里的红色报错发我，我改代码后重新推送即可出新包。
 
+### 凭证怎么存（重要）
+
+真实凭证**不写在代码里**，放在 `AnzeListeningApp/Services/BaiduSecrets.swift`，
+该文件在仓库中只有空占位符，编译前由 Actions 用仓库 Secrets 覆盖写入。
+
+- 加 Secret：仓库 → **Settings → Secrets and variables → Actions → New repository secret**
+  | Name | 值 |
+  |---|---|
+  | `BAIDU_APP_KEY` | AppKey（字母数字混合） |
+  | `BAIDU_APP_ID` | AppID（纯数字） |
+  | `BAIDU_SECRET_KEY` | SecretKey |
+- 没加 Secret 也能编译成功，但装上后资源页会提示「未配置百度网盘凭证」。
+- CI 有一道防泄漏检查：一旦发现提交版本里带非空凭证，**编译直接失败**，避免手滑把密钥推上去。
+- 本地用 Xcode 编译时，可临时把真实值填进 `BaiduSecrets.swift`，但**不要 commit / push**。
+
+### 为什么建议公开仓库
+
+私有仓库的 GitHub Actions 按分钟计费，**macOS runner 是 10 倍费率**，
+Free 账号每月 2000 分钟额度只够跑约 200 分钟真实构建，用完任务会**永久停在
+"Waiting for a runner to pick up this job"**。公开仓库用标准 runner 完全免费、不限时长。
+
+> ⚠️ 本仓库历史提交里曾包含真实凭证。改成公开前请先到百度网盘开放平台**重置 SecretKey**，
+> 旧密钥作废后历史里的值即失效。
+
 ---
 
 ## 二、编译前必做的 3 件事
 
 ### 1. 填百度网盘凭证
 
-打开 `AnzeListeningApp/Services/BaiduAPI.swift`，把顶部 `BaiduConfig` 里三个占位符换成你的真实值：
+真实凭证放在 `AnzeListeningApp/Services/BaiduSecrets.swift`（仓库里是空占位符）：
 
 ```swift
-static let appKey = "你的 AppKey"      // 字母数字混合
-static let appID  = "你的 AppID"       // 纯数字
-static let secretKey = "你的 SecretKey"
+enum BaiduSecrets {
+    static let appKey = ""      // 字母数字混合
+    static let appID  = ""      // 纯数字
+    static let secretKey = ""
+}
 ```
+
+- **云端编译**：不用改文件，在仓库 Secrets 里配 `BAIDU_APP_KEY` / `BAIDU_APP_ID` / `BAIDU_SECRET_KEY`，编译时自动注入（见上文「凭证怎么存」）。
+- **本地 Xcode 编译**：临时填进上面的空字符串，**不要提交**。
 
 > 目录名 `/apps/安泽听力宝/` 由应用名称决定，别改应用名。
 

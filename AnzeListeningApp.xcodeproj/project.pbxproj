@@ -31,6 +31,7 @@
 		D02200000000000000000000 /* PlanWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02200000000000000000000 /* PlanWizardView.swift */; };
 		D00000000000000000009001 /* AudioCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009000 /* AudioCache.swift */; };
 		D00000000000000000009003 /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009002 /* ProfileView.swift */; };
+		D00000000000000000009002 /* BaiduSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009001 /* BaiduSecrets.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -59,6 +60,7 @@
 		AD0000000000000000000001 /* AnzeListeningApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnzeListeningApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C00000000000000000009000 /* AudioCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Services/AudioCache.swift; sourceTree = "<group>"; };
 		C00000000000000000009002 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Views/ProfileView.swift; sourceTree = "<group>"; };
+		C00000000000000000009001 /* BaiduSecrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Services/BaiduSecrets.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -75,6 +77,7 @@
 		B00000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				C00000000000000000009001 /* BaiduSecrets.swift */,
 				C00000000000000000009000 /* AudioCache.swift */,
 				C00000000000000000009002 /* ProfileView.swift */,
 				B10000000000000000000001 /* AnzeListeningApp */,
@@ -227,6 +230,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D00000000000000000009002 /* BaiduSecrets.swift in Sources */,
 				D00000000000000000009001 /* AudioCache.swift in Sources */,
 				D00000000000000000009003 /* ProfileView.swift in Sources */,
 				D00100000000000000000000 /* AnzeListeningAppApp.swift in Sources */,
