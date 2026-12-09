@@ -29,6 +29,8 @@
 		D02000000000000000000000 /* StreamResourceLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02000000000000000000000 /* StreamResourceLoader.swift */; };
 		D02100000000000000000000 /* PlaylistListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02100000000000000000000 /* PlaylistListView.swift */; };
 		D02200000000000000000000 /* PlanWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02200000000000000000000 /* PlanWizardView.swift */; };
+		D00000000000000000009001 /* AudioCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009000 /* AudioCache.swift */; };
+		D00000000000000000009003 /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009002 /* ProfileView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -55,6 +57,8 @@
 		C02100000000000000000000 /* PlaylistListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistListView.swift; sourceTree = "<group>"; };
 		C02200000000000000000000 /* PlanWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanWizardView.swift; sourceTree = "<group>"; };
 		AD0000000000000000000001 /* AnzeListeningApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnzeListeningApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C00000000000000000009000 /* AudioCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Services/AudioCache.swift; sourceTree = "<group>"; };
+		C00000000000000000009002 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Views/ProfileView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +75,8 @@
 		B00000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				C00000000000000000009000 /* AudioCache.swift */,
+				C00000000000000000009002 /* ProfileView.swift */,
 				B10000000000000000000001 /* AnzeListeningApp */,
 				B70000000000000000000001 /* Products */,
 			);
@@ -221,6 +227,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D00000000000000000009001 /* AudioCache.swift in Sources */,
+				D00000000000000000009003 /* ProfileView.swift in Sources */,
 				D00100000000000000000000 /* AnzeListeningAppApp.swift in Sources */,
 				D00200000000000000000000 /* AppState.swift in Sources */,
 				D00300000000000000000000 /* Models.swift in Sources */,
