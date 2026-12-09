@@ -29,6 +29,7 @@ final class AudioEngine: ObservableObject {
     private var playerItem: AVPlayerItem?
     private var timeObserver: Any?
     private var durationObservation: NSKeyValueObservation?
+    private var statusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
 
     private var progressSink: ((TimeInterval) -> Void)?
@@ -44,6 +45,7 @@ final class AudioEngine: ObservableObject {
     /// 锁屏/耳机上的上一首、下一首
     var onNextTrack: (() -> Void)?
     var onPreviousTrack: (() -> Void)?
+    var onPlaybackError: ((String) -> Void)?
 
     init() {
         configureAudioSession()
@@ -109,6 +111,17 @@ final class AudioEngine: ObservableObject {
                     self.applyPendingResume()
                 }
                 self.updateNowPlaying()
+            }
+        }
+
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                guard observed.status == .failed else { return }
+                let message = observed.error?.localizedDescription ?? "音频无法加载"
+                self.errorMessage = message
+                self.status = .stopped
+                self.onPlaybackError?(message)
             }
         }
 
@@ -201,6 +214,7 @@ final class AudioEngine: ObservableObject {
         if let observer = timeObserver, let player { player.removeTimeObserver(observer) }
         timeObserver = nil
         durationObservation = nil
+        statusObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
 

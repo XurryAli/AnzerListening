@@ -8,6 +8,7 @@ struct PlayerView: View {
     @Query private var settingsQuery: [Settings]
     @State private var seekLocked = true
     @State private var showSleepTimer = false
+    @State private var showQueue = false
 
     private var isPad: Bool { sizeClass == .regular }
     private var audio: AudioEngine { app.audio }
@@ -27,6 +28,7 @@ struct PlayerView: View {
                     header
                     cover
                     titleBlock
+                    planStrip
                     seekBar
                     controls
                     tools
@@ -41,7 +43,25 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity)
             }
             .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
+            .sheet(isPresented: $showQueue) { queueSheet }
         }
+    }
+
+    private var planStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "calendar.badge.clock").font(.system(size: 12, weight: .bold))
+            FitText(text: app.activePlan?.name ?? "今日听单", font: .system(size: 12, weight: .bold), lines: 1)
+            Spacer(minLength: 6)
+            if let plan = app.activePlan {
+                FitText(text: "第 \(PlanEngine.currentDayIndex(plan: plan))/\(plan.totalDays) 天",
+                        font: .system(size: 11, weight: .semibold), color: Palette.primary, monospaced: true)
+            }
+            PlanCells(plan: app.activePlan)
+                .frame(width: 90)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var header: some View {
@@ -55,6 +75,12 @@ struct PlayerView: View {
             Spacer()
             FitText(text: "正在播放", font: .system(size: 13, weight: .bold))
             Spacer()
+            Button { showQueue = true } label: {
+                BareIcon(symbol: "list.bullet", size: 18)
+                    .frame(width: 40, height: 40)
+                    .background(Palette.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
             Button { showSleepTimer = true } label: {
                 BareIcon(symbol: "moon", size: 18)
                     .frame(width: 40, height: 40)
@@ -236,6 +262,40 @@ struct PlayerView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private var queueSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(app.todayTracks().enumerated()), id: \.element.id) { index, track in
+                    HStack(spacing: 10) {
+                        Text("\(index + 1)").font(.system(size: 12, weight: .heavy)).foregroundStyle(Palette.textSub)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
+                            FitText(text: track.album ?? "音频", font: .system(size: 11), color: Palette.textSub)
+                        }
+                        Spacer(minLength: 4)
+                        if app.currentTrackID == track.id {
+                            StateTag(kind: .done)
+                        }
+                        Button { Task { await app.play(track: track) } } label: {
+                            Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("当前听单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showQueue = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     // MARK: 睡眠定时

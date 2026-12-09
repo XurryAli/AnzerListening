@@ -177,12 +177,36 @@ final class NetdiskService: ObservableObject {
         guard decoded.errno == 0, let link = decoded.list?.first?.dlink, !link.isEmpty else {
             throw NetdiskError.emptyDownloadLink
         }
-        // dlink 需要拼接 access_token 才能访问
+        // dlink 需要拼接 access_token；再解析一次跳转，避免 AVPlayer 跟随 302 时丢失请求头。
         let sep = link.contains("?") ? "&" : "?"
-        guard let finalURL = URL(string: link + sep + "access_token=" + token) else {
+        guard let dlinkURL = URL(string: link + sep + "access_token=" + token) else {
             throw NetdiskError.invalidURL
         }
-        return finalURL
+        return await resolvePlayableURL(dlinkURL)
+    }
+
+    /// 百度 dlink 是 302 跳转链接。用 URLSession 先拿到最终 CDN 地址，
+    /// AVPlayer 直接播最终地址，避免重定向后 User-Agent/Referer 丢失导致 403。
+    private func resolvePlayableURL(_ url: URL) async -> URL {
+        var head = URLRequest(url: url)
+        head.httpMethod = "HEAD"
+        head.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
+        head.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+        do {
+            let (_, response) = try await session.data(for: head)
+            return response.url ?? url
+        } catch {
+            var ranged = URLRequest(url: url)
+            ranged.setValue("pan.baidu.com", forHTTPHeaderField: "User-Agent")
+            ranged.setValue("https://pan.baidu.com/", forHTTPHeaderField: "Referer")
+            ranged.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+            do {
+                let (_, response) = try await session.data(for: ranged)
+                return response.url ?? url
+            } catch {
+                return url
+            }
+        }
     }
 
     /// 下载音频到本地 Documents/Audio。返回本地文件名。

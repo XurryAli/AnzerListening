@@ -8,12 +8,14 @@ struct PlanView: View {
     @Query private var items: [EbbinghausItem]
     @Query private var tracks: [Track]
     @State private var selectedTrackID: UUID?
+    @State private var showPlanEditor = false
+    @State private var showTrackPicker = false
+    @State private var pickedTrackIDs: Set<UUID> = []
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: Metrics.gap) {
-                FitText(text: "我的计划", font: .system(size: 24, weight: .heavy))
-                FitText(text: "每天自动更新，不用自己排", font: .system(size: 12), color: Palette.textSub)
+                header
 
                 if let plan = app.activePlan {
                     planHero(plan: plan)
@@ -39,33 +41,67 @@ struct PlanView: View {
                 TimelineSheet(trackID: tid).environmentObject(app)
             }
         }
+        .sheet(isPresented: $showPlanEditor) {
+            PlanEditView().environmentObject(app)
+        }
+        .sheet(isPresented: $showTrackPicker) {
+            planTrackPickerSheet
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                FitText(text: "我的计划", font: .system(size: 24, weight: .heavy))
+                FitText(text: "每天自动更新，也可以自己编辑", font: .system(size: 12), color: Palette.textSub)
+            }
+            Spacer(minLength: 8)
+            Button { showPlanEditor = true } label: {
+                IconSlot(symbol: "square.and.pencil", foreground: Palette.primary,
+                         background: Palette.primaryLight, size: 16, slot: 38)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("编辑计划")
+            Button { showTrackPicker = true } label: {
+                IconSlot(symbol: "plus", foreground: .white,
+                         background: Palette.primary, size: 18, slot: 38)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("添加音乐")
+        }
     }
 
     private func planHero(plan: Plan) -> some View {
-        Card {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: plan.mode == .ebbinghaus ? "brain.head.profile" : "leaf.fill")
-                        .font(.system(size: 12, weight: .bold))
-                    FitText(text: plan.mode == .ebbinghaus ? "进行中 · 艾宾浩斯复习" : "进行中 · \(plan.endRule.displayName)",
-                            font: .system(size: 11, weight: .heavy))
-                }
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color.white.opacity(0.9))
-                .foregroundStyle(Palette.primaryDark)
-                .clipShape(Capsule())
-
-                FitText(text: plan.name, font: .system(size: 22, weight: .heavy), color: .white, lines: 1)
-                FitText(text: "第 \(PlanEngine.currentDayIndex(plan: plan)) 天 / 共 \(plan.totalDays) 天",
-                        font: .system(size: 12), color: .white.opacity(0.92), monospaced: true)
-
-                PlanCells(plan: plan)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: plan.mode == .ebbinghaus ? "brain.head.profile" : "leaf.fill")
+                    .font(.system(size: 12, weight: .bold))
+                FitText(text: plan.mode == .ebbinghaus ? "进行中 · 艾宾浩斯复习" : "进行中 · \(plan.endRule.displayName)",
+                        font: .system(size: 11, weight: .heavy), color: Palette.primaryDark)
             }
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(Color.white.opacity(0.92))
+            .clipShape(Capsule())
+
+            HStack(alignment: .firstTextBaseline) {
+                FitText(text: plan.name, font: .system(size: 22, weight: .heavy), color: .white, lines: 1)
+                Spacer(minLength: 6)
+                Button { showPlanEditor = true } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+            FitText(text: "第 \(PlanEngine.currentDayIndex(plan: plan)) 天 / 共 \(plan.totalDays) 天",
+                    font: .system(size: 12), color: .white.opacity(0.92), monospaced: true)
+            PlanCells(plan: plan)
         }
+        .padding(16)
         .background(
-            LinearGradient(colors: [Color(hex: "FFD9A8"), Color(hex: "FF7A5C")],
+            LinearGradient(colors: [Color(hex: "FFD9A8"), Color(hex: "FF9E7A"), Color(hex: "FF7A5C")],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         )
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusCard, style: .continuous))
+        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 5)
     }
 
     private func ebbinghausInfo(plan: Plan) -> some View {
@@ -114,7 +150,7 @@ struct PlanView: View {
     }
 
     private func trackRow(_ track: Track) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.mintLight)
                 Text("🎵").font(.system(size: 18))
@@ -134,17 +170,30 @@ struct PlanView: View {
                         font: .system(size: 11), color: Palette.textSub, lines: 1)
             }
             Spacer(minLength: 4)
+
+            Menu {
+                Button { app.removeFromToday(trackID: track.id) } label: {
+                    Label("从今日听单移除", systemImage: "music.note.minus")
+                }
+                Button(role: .destructive) { app.removeFromPlan(trackID: track.id) } label: {
+                    Label("从计划移除", systemImage: "trash")
+                }
+                Button { selectedTrackID = track.id } label: {
+                    Label("查看复习时间轴", systemImage: "calendar")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.system(size: 20)).foregroundStyle(Palette.textSub)
+            }
+            .buttonStyle(.plain)
+
             Button { Task { await app.play(track: track) } } label: {
                 Image(systemName: "play.circle.fill").font(.system(size: 24)).foregroundStyle(Palette.primary)
             }
             .buttonStyle(.plain)
-            Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Palette.textSub)
         }
         .padding(11)
         .background(Palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture { selectedTrackID = track.id }
     }
 
     private var legend: some View {
@@ -158,11 +207,17 @@ struct PlanView: View {
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            BareIcon(symbol: "calendar.badge.plus", size: 38, color: Palette.textSub)
+            BareIcon(symbol: "calendar.badge.plus", size: 38, color: Palette.primary)
             FitText(text: "还没有熏听计划", font: .system(size: 17, weight: .bold))
-            FitText(text: "让家长在设置里创建一个吧", font: .system(size: 13), color: Palette.textSub)
+            FitText(text: "创建计划后，每天听单会自动排好", font: .system(size: 13), color: Palette.textSub)
+            PrimaryButton(title: "创建计划", symbol: "plus.circle.fill") { showPlanEditor = true }
+                .padding(.horizontal, 40)
+                .padding(.top, 6)
         }
-        .frame(maxWidth: .infinity, minHeight: 220)
+        .frame(maxWidth: .infinity, minHeight: 240)
+        .padding(18)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusCard, style: .continuous))
     }
 
     private func isNewTrack(_ id: UUID) -> Bool {
@@ -173,6 +228,75 @@ struct PlanView: View {
         let item = items.first(where: { $0.trackID == id && $0.statusRaw == "pending" })
         guard let item else { return nil }
         return "第 \(item.stageRaw) 次"
+    }
+
+    // MARK: - 选音频加入听单/计划
+
+    private var planTrackPickerSheet: some View {
+        NavigationStack {
+            List {
+                if app.allTracks().isEmpty {
+                    FitText(text: "资源库还没有音频，先去资源页导入吧", font: .system(size: 13), color: Palette.textSub)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                } else {
+                    ForEach(app.allTracks()) { track in
+                        Button {
+                            if pickedTrackIDs.contains(track.id) {
+                                pickedTrackIDs.remove(track.id)
+                            } else {
+                                pickedTrackIDs.insert(track.id)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text("🎵").font(.system(size: 18))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    FitText(text: track.title, font: .system(size: 14, weight: .semibold), lines: 1)
+                                    FitText(text: track.album ?? "音频", font: .system(size: 11), color: Palette.textSub)
+                                }
+                                Spacer()
+                                Image(systemName: pickedTrackIDs.contains(track.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(pickedTrackIDs.contains(track.id) ? Palette.primary : Palette.textSub)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("添加音乐")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { showTrackPicker = false }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("加入听单") {
+                        app.addToToday(trackIDs: Array(pickedTrackIDs))
+                        pickedTrackIDs.removeAll()
+                        showTrackPicker = false
+                    }
+                    .disabled(pickedTrackIDs.isEmpty)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    app.addToPlan(trackIDs: Array(pickedTrackIDs))
+                    pickedTrackIDs.removeAll()
+                    showTrackPicker = false
+                } label: {
+                    FitText(text: "加入当前计划", font: .system(size: 14, weight: .bold), color: .white, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(pickedTrackIDs.isEmpty ? Palette.textSub : Palette.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(pickedTrackIDs.isEmpty)
+                .padding(16)
+                .background(Palette.appBg)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onDisappear { pickedTrackIDs.removeAll() }
     }
 }
 

@@ -48,6 +48,17 @@ final class AppState: ObservableObject {
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
         }
+        audio.onPlaybackError = { [weak self] message in
+            Task { @MainActor in
+                guard let self, let id = self.currentTrackID, let track = self.track(byID: id) else { return }
+                if track.localFileName != nil {
+                    self.toast("播放失败：\(message)")
+                    return
+                }
+                self.toast("在线播放失败，正在尝试下载本地播放…")
+                Task { await self.downloadAndPlay(track: track) }
+            }
+        }
     }
 
     // MARK: - 基础查询
@@ -218,6 +229,28 @@ final class AppState: ObservableObject {
         toast("计划已删除，今日听单已转为手动听单")
     }
 
+    /// 从当前计划中移除一首音频（同时从今日听单移除），供计划页“增删音乐”使用。
+    func removeFromPlan(trackID: UUID) {
+        guard let context, let plan = activePlan else { return }
+        let pid = plan.id
+        let tid = trackID
+
+        let dayDesc = FetchDescriptor<PlanDay>(predicate: #Predicate { $0.planID == pid })
+        let days = (try? context.fetch(dayDesc)) ?? []
+        for day in days { day.trackIDs.removeAll { $0 == tid } }
+
+        plan.trackIDs.removeAll { $0 == tid }
+
+        let itemDesc = FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid && $0.trackID == tid })
+        let items = (try? context.fetch(itemDesc)) ?? []
+        for item in items { context.delete(item) }
+
+        removeFromToday(trackID: tid)
+        try? context.save()
+        refreshPlan()
+        toast("已从计划移除")
+    }
+
     func togglePlanPaused() {
         guard let plan = activePlan else { return }
         plan.isPaused.toggle()
@@ -358,6 +391,31 @@ final class AppState: ObservableObject {
             return
         }
         await play(track: track)
+    }
+
+    /// 在线播放失败后的兜底：先把当前曲目下载到本地，再重新加载播放。
+    private func downloadAndPlay(track: Track) async {
+        guard let fsID = track.fsID, !fsID.isEmpty else {
+            toast("这首音频缺少下载标识，请从资源库重新添加")
+            return
+        }
+        let file = NetdiskFile(
+            id: fsID,
+            name: track.title,
+            path: track.remotePath,
+            isDir: false,
+            size: track.fileSize,
+            blockDuration: Int(track.duration)
+        )
+        do {
+            let name = try await netdisk.downloadToLocal(file: file)
+            track.localFileName = name
+            try? context?.save()
+            await play(track: track)
+            toast("已改为本地播放")
+        } catch {
+            toast("下载失败：\(error.localizedDescription)")
+        }
     }
 
     func playNext() {

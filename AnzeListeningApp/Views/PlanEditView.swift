@@ -10,7 +10,7 @@ struct PlanEditView: View {
     @Query private var existingItems: [EbbinghausItem]
     @Query private var allTracks: [Track]
 
-    @State private var planName = "牛津树 Stage 1"
+    @State private var planName = "我的熏听计划"
     @State private var mode: PlanMode = .manual
     @State private var totalDays = 14
     @State private var endRule: EndRule = .loop

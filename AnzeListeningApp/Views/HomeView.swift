@@ -151,7 +151,7 @@ struct HomeView: View {
                 .foregroundStyle(Palette.primaryDark)
                 .clipShape(Capsule())
 
-                FitText(text: first?.album ?? "牛津树 Stage 1",
+                FitText(text: app.activePlan?.name ?? first?.album ?? "安泽听力宝",
                         font: .system(size: 24, weight: .heavy), color: .white, lines: 2)
                 FitText(text: first.map { "《\($0.title)》" } ?? "去资源库添加音频吧",
                         font: .system(size: 13), color: .white.opacity(0.92), lines: 1)
