@@ -53,7 +53,7 @@ struct PlanWizardView: View {
                 }
                 bottomBar
             }
-            .background(Palette.appBg.ignoresSafeArea())
+            .appBackdrop()
             .navigationTitle(isEditing ? "编辑计划" : "创建计划")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showTrackPicker) { trackPickerSheet }

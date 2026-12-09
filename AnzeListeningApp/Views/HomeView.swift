@@ -39,7 +39,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
             }
             // 卡通背景：与顶部封面占位呼应（同一套配色、同样的圆头山丘与云朵）
-            .background(alignment: .top) { HomeBackdrop() }
+            .appBackdrop()
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showPlaylist) { PlaylistListView().environmentObject(app) }
             .navigationDestination(isPresented: $showPlans) {
@@ -105,7 +105,7 @@ struct HomeView: View {
                         .foregroundStyle(Palette.textSub).frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
-                ActionPill(title: "回今天", style: .filled) {
+                ActionPill(title: "回今天", style: .plain) {
                     month = Date()
                     selectedDay = DateUtil.startOfDay(Date())
                 }
@@ -161,7 +161,7 @@ struct HomeView: View {
             Spacer(minLength: 4)
             ActionPill(title: selectedQueueCount > 0 ? "开始听" : "暂无音频",
                        symbol: "play.fill",
-                       style: .filled,
+                       style: .plain,
                        enabled: selectedQueueCount > 0) {
                 Task { await app.playDay(startingAt: nil, date: selectedDay,
                                          queueName: isTodaySelected ? "今日任务" : DateUtil.friendlyDate(selectedDay) + "任务") }
@@ -251,7 +251,7 @@ struct HomeView: View {
                     font: .system(size: 15, weight: .bold), lines: 1)
             FitText(text: "去「我的计划」创建计划，或给今天的听单加几首音频",
                     font: .system(size: 12), color: Palette.textSub, lines: 2, alignment: .center)
-            ActionPill(title: "去创建计划", symbol: "plus", style: .filled) { showPlans = true }
+            ActionPill(title: "去创建计划", symbol: "plus", style: .plain) { showPlans = true }
         }
         .frame(maxWidth: .infinity, minHeight: 160)
         .padding()
@@ -299,63 +299,6 @@ struct CoverSlotView: View {
         )
         .shadow(color: Palette.shadow.opacity(0.07), radius: 8, x: 0, y: 4)
         .accessibilityHidden(true)
-    }
-}
-
-// MARK: - 卡通背景
-//
-// 一段柔光 + 两朵云 + 底部圆头山丘，全部用形状叠出来（矢量、深浅色都自适应）。
-// 透明度压得很低，保证正文可读性优先。
-
-struct HomeBackdrop: View {
-    var body: some View {
-        ZStack(alignment: .top) {
-            Palette.appBg.ignoresSafeArea()
-
-            // 顶部柔光（与封面占位的黄绿渐变同源）
-            RadialGradient(colors: [Palette.sunLight.opacity(0.9), Palette.sunLight.opacity(0)],
-                           center: .topLeading, startRadius: 10, endRadius: 340)
-                .frame(height: 360)
-                .offset(y: -60)
-
-            RadialGradient(colors: [Palette.mintLight.opacity(0.85), Palette.mintLight.opacity(0)],
-                           center: .topTrailing, startRadius: 10, endRadius: 300)
-                .frame(height: 340)
-                .offset(y: -80)
-
-            // 云朵
-            HStack(spacing: 18) {
-                cloud(width: 54, height: 20)
-                Spacer()
-                cloud(width: 40, height: 16)
-            }
-            .padding(.horizontal, 26)
-            .offset(y: 74)
-
-            // 底部山丘
-            VStack {
-                Spacer(minLength: 0)
-                Ellipse()
-                    .fill(Palette.mint.opacity(0.10))
-                    .frame(height: 240)
-                    .offset(y: 120)
-                Ellipse()
-                    .fill(Palette.sky.opacity(0.08))
-                    .frame(height: 190)
-                    .offset(y: 40)
-            }
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-
-    private func cloud(width: CGFloat, height: CGFloat) -> some View {
-        Capsule()
-            .fill(Palette.surface.opacity(0.75))
-            .frame(width: width, height: height)
-            .blur(radius: 0.5)
     }
 }
 
@@ -455,7 +398,7 @@ struct TaskGroupCard: View {
                             font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
                 Spacer(minLength: 4)
-                ActionPill(title: "播放", symbol: "play.fill", style: .filled) {
+                ActionPill(title: "播放", symbol: "play.fill", style: .plain) {
                     Task { await app.playDay(startingAt: nil, date: DateUtil.date(fromKey: dateKey) ?? Date(),
                                              queueName: group.planName) }
                 }

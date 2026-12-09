@@ -45,7 +45,7 @@ struct PlanView: View {
                 }
             }
         }
-        .background(Palette.appBg.ignoresSafeArea())
+        .appBackdrop()
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $showPlanEditor) {
@@ -66,8 +66,12 @@ struct PlanView: View {
                 editingPlanID = nil
                 showPlanEditor = true
             } label: {
-                IconSlot(symbol: "plus", foreground: .white,
-                         background: Palette.primary, size: 17, slot: 38)
+                // 无底板，只有主题色的「+」，与页面其他文字同级
+                Image(systemName: "plus")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(Palette.primary)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("创建计划")
@@ -169,12 +173,12 @@ struct PlanCardView: View {
             }
             Spacer(minLength: 4)
             Button(action: onEdit) {
+                // 图标与计划名同色（Palette.text），不再压一层浅色底
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Palette.textSub)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.text)
                     .frame(width: 34, height: 34)
-                    .background(Palette.appBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("编辑计划")
@@ -222,13 +226,15 @@ struct PlanCardView: View {
                     Button {
                         Task { await app.playDay(startingAt: nil, date: today, queueName: summary.name) }
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.fill").font(.system(size: 9, weight: .bold))
-                            FitText(text: "播放", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Palette.primary)
+                            FitText(text: "播放", font: .system(size: 11.5, weight: .bold),
+                                    color: Palette.primary, lines: 1)
                         }
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(Palette.primary)
-                        .clipShape(Capsule())
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -269,7 +275,8 @@ struct PlanCardView: View {
     // MARK: 全部安排（艾宾浩斯按天分组）
 
     private var daysBlock: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let days = visibleDayList()
+        return VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { showAllDays.toggle() }
             } label: {
@@ -289,13 +296,17 @@ struct PlanCardView: View {
             .buttonStyle(.plain)
 
             VStack(spacing: 0) {
-                ForEach(visibleDayList()) { day in
+                ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
                     dayRow(day)
-                    Divider().background(Palette.line).padding(.leading, 14)
+                    // 分割线只在行间，且压到很淡：整块没有底色后，
+                    // 太实的分割线会变成一排"格子"
+                    if index < days.count - 1 {
+                        Divider()
+                            .background(Palette.line.opacity(0.45))
+                            .padding(.leading, 14)
+                    }
                 }
             }
-            .background(Palette.appBg)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .padding(.horizontal, 14)
 
             if summary.days.count > 5 {
@@ -378,12 +389,10 @@ struct PlanCardView: View {
                         ForEach(Array(summary.tracks.enumerated()), id: \.element.id) { index, track in
                             trackRow(index: index, track: track)
                             if index != summary.tracks.count - 1 {
-                                Divider().background(Palette.line).padding(.leading, 40)
+                                Divider().background(Palette.line.opacity(0.45)).padding(.leading, 40)
                             }
                         }
                     }
-                    .background(Palette.appBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 14)
                 }
             }

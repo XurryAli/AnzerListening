@@ -62,7 +62,7 @@ struct StatsView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 24)
             }
-            .background(Palette.appBg.ignoresSafeArea())
+            .appBackdrop()
             .navigationTitle("成就")
             .navigationBarTitleDisplayMode(.inline)
     }

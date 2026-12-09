@@ -57,7 +57,7 @@ struct ResourceView: View {
                 .padding(.bottom, 20)
             }
             .refreshable { await load() }
-            .background(Palette.appBg.ignoresSafeArea())
+            .appBackdrop()
             .navigationBarHidden(true)
             .simultaneousGesture(
                 // 文件夹层支持左滑返回上一级
@@ -589,7 +589,7 @@ struct DownloadListView: View {
                     list
                 }
             }
-            .background(Palette.appBg.ignoresSafeArea())
+            .appBackdrop()
             .navigationTitle("已下载")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

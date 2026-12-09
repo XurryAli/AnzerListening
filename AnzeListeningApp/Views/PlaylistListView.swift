@@ -56,7 +56,7 @@ struct PlaylistListView: View {
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
-        .background(Palette.appBg.ignoresSafeArea())
+        .appBackdrop()
         .navigationTitle("我的听单")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showCreate) { createSheet }
@@ -90,7 +90,7 @@ struct PlaylistListView: View {
                         font: .system(size: 11), color: Palette.textSub, lines: 1)
             }
             Spacer(minLength: 4)
-            ActionPill(title: "新建听单", symbol: "plus", style: .filled) {
+            ActionPill(title: "新建听单", symbol: "plus", style: .plain) {
                 newPlaylistName = ""
                 showCreate = true
             }
@@ -257,13 +257,12 @@ struct PlaylistListView: View {
                     let name = playlist.name
                     playAfterDismiss { await app.play(track: track, queue: ids, queueName: name) }
                 } label: {
-                    ZStack {
-                        Circle().fill(Palette.primary)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 32, height: 32)
+                    // 无底色，只有主题色的播放图标（深色模式下主题色会自动提亮）
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(Palette.primary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("播放 \(track.title)")

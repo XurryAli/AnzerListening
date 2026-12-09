@@ -166,6 +166,25 @@ jobs:
             IPHONEOS_DEPLOYMENT_TARGET=17.0 \
             ONLY_ACTIVE_ARCH=NO
 
+      - name: 校验后台播放声明（Info.plist）
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/AnzeListeningApp.xcarchive/Products/Applications" -name "AnzeListeningApp.app" -type d | head -n 1)
+          if [ -z "$APP" ]; then echo "::error::找不到 .app 产物"; exit 1; fi
+          PLIST="$APP/Info.plist"
+          echo "=== 编译产物里的 UIBackgroundModes ==="
+          plutil -extract UIBackgroundModes json -o - "$PLIST" 2>/dev/null || echo "(缺失)"
+          # 兜底：部分 Xcode 版本不会把 INFOPLIST_KEY_UIBackgroundModes 这个数组型键写进
+          # 自动生成的 Info.plist，结果就是「一锁屏 / 一切后台音乐就停」。
+          # 这里直接在产物里补写一次，保证万无一失。
+          if ! plutil -extract UIBackgroundModes json -o - "$PLIST" 2>/dev/null | grep -q audio; then
+            plutil -insert UIBackgroundModes -json '["audio"]' "$PLIST" 2>/dev/null \
+              || plutil -replace UIBackgroundModes -json '["audio"]' "$PLIST"
+            echo "::warning::产物缺少 UIBackgroundModes=audio，已自动补写（后台播放因此才能生效）"
+          fi
+          echo "=== 补写后 ==="
+          plutil -extract UIBackgroundModes json -o - "$PLIST"
+
       - name: 打包成 IPA
         run: |
           set -e

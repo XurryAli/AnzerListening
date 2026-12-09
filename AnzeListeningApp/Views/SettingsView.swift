@@ -23,7 +23,7 @@ struct SettingsView: View {
                     gateView
                 }
             }
-            .background(Palette.appBg.ignoresSafeArea())
+            .appBackdrop()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showPlanEdit) {

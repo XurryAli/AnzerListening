@@ -99,7 +99,7 @@ struct FloatingPlayer: View {
 
     /// 停稳后的位置（相对右下角锚点的偏移，往左上是负值）
     @State private var settled: CGSize = .zero
-    /// 手指拖动过程中的临时偏移
+    /// 手指拖动过程中的实时偏移。
     @State private var dragging: CGSize = .zero
     /// 这一次触摸到底算"拖"还是算"点"
     @State private var isDragging = false
@@ -121,16 +121,19 @@ struct FloatingPlayer: View {
             if expanded { card } else { knob }
         }
         .offset(x: settled.width + dragging.width, y: settled.height + dragging.height)
-        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: expanded)
-        .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.78), value: settled)
+        // ⚠️ 只有"形态切换"走动画。
+        // 上一版给 `settled` 也挂了 spring，于是抬手时 `settled` 从旧值弹簧到新值，
+        // 而 `dragging` 同一帧直接清零 —— 位移来源一减一加、又带插值，
+        // 画面就"往回弹一下再冲过去"，看起来正是闪烁。
+        // 现在拖动全程**不加任何动画**，抬手时把两个值在同一事务里一次写完，
+        // 位移量前后完全相等，不会有一帧是错的。
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: expanded)
     }
 
     // MARK: 手势
     //
-    // 旧版把拖动挂在整组视图上（`simultaneousGesture`），圆钮本身又是 Button：
-    // 两者**同时**识别，手一拖，Button 的点击也照常触发 → 一拖就"展开"。
-    // 现在圆钮不再是 Button，只有一根 `minimumDistance: 0` 的拖动手势，
-    // 松手时按位移量分流：≤6pt 当点击（展开/收起），>6pt 只移动，绝不展开。
+    // 圆钮不是 Button，只挂一根 `minimumDistance: 0` 的拖动手势：
+    // 松手时按位移分流 —— ≤6pt 当点击（展开），>6pt 只移动位置，绝不展开。
 
     private var knobGesture: some Gesture {
         DragGesture(minimumDistance: 0)
@@ -138,15 +141,16 @@ struct FloatingPlayer: View {
             .onChanged { value in
                 let moved = hypot(value.translation.width, value.translation.height)
                 if moved > 6 { isDragging = true }
+                // 只是赋值，不带动画；SwiftUI 每帧按手指位置重绘，跟手不抖
                 if isDragging { dragging = value.translation }
             }
             .onEnded { value in
                 let moved = hypot(value.translation.width, value.translation.height)
                 if !isDragging || moved <= 6 {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    dragging = .zero
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         expanded = true
                     }
-                    dragging = .zero
                 } else {
                     settle(to: value.translation)
                 }
@@ -161,11 +165,16 @@ struct FloatingPlayer: View {
             .onEnded { value in settle(to: value.translation) }
     }
 
+    /// 抬手落位：把 `dragging` 与 `settled` 在**同一个无动画事务**里合并，
+    /// 这样渲染出来的 offset 在合并前后完全一致，不会闪一帧。
     private func settle(to translation: CGSize) {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-            settled = clamped(CGSize(width: settled.width + translation.width,
-                                     height: settled.height + translation.height))
+        let target = clamped(CGSize(width: settled.width + translation.width,
+                                    height: settled.height + translation.height))
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             dragging = .zero
+            settled = target
         }
     }
 
@@ -179,38 +188,47 @@ struct FloatingPlayer: View {
                       height: min(max(raw.height, minY), 0))
     }
 
-    // MARK: 收起：圆形毛玻璃按钮 + 声波图标
+    // MARK: 收起：圆形按钮 + 声波图标
+    //
+    // 这里**不用 `.ultraThinMaterial`**：毛玻璃要对身后的内容实时做高斯模糊，
+    // 视图一移动，就是每帧重新采样整片区域，掉帧 + 闪烁全从这来。
+    // 换成不透明渐变底，移动时只是普通的图层位移，稳很多。
 
     private var knob: some View {
         ZStack {
-            // 系统毛玻璃底（深浅色自动适配）
-            Circle().fill(.ultraThinMaterial)
-            Circle().fill(Palette.primary.opacity(0.16))
-            Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+            Circle()
+                .fill(LinearGradient(colors: [Palette.primary, Palette.primaryDark],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            Circle()
+                .strokeBorder(Color.white.opacity(0.30), lineWidth: 1)
 
             if busy {
                 // 下载/加载中：环形进度
                 Circle()
-                    .stroke(Palette.primary.opacity(0.22), lineWidth: 3)
+                    .stroke(Color.white.opacity(0.30), lineWidth: 3)
                     .frame(width: 40, height: 40)
                 Circle()
                     .trim(from: 0, to: max(0.04, app.preparing ? app.downloadProgress : 0.04))
-                    .stroke(Palette.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .frame(width: 40, height: 40)
                 Image(systemName: "arrow.down")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Palette.primary)
+                    .foregroundStyle(.white)
             } else {
                 Image(systemName: "waveform")
                     .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(Palette.primary)
-                    .symbolEffect(.variableColor.iterative.nonReversing, isActive: isPlaying)
+                    .foregroundStyle(.white)
+                    // 拖动时关掉这个持续动画：它本身每帧都在重绘，
+                    // 再叠一个位移就成了"一边动一边跳"。
+                    .symbolEffect(.variableColor.iterative.nonReversing,
+                                  isActive: isPlaying && !isDragging)
             }
         }
         .frame(width: 56, height: 56)
-        .scaleEffect(pressed && !isDragging ? 0.94 : 1)
-        .shadow(color: Palette.shadow.opacity(0.18), radius: 12, x: 0, y: 5)
+        .compositingGroup()
+        .shadow(color: Palette.shadow.opacity(0.16), radius: isDragging ? 4 : 10, x: 0, y: isDragging ? 2 : 4)
+        .scaleEffect(pressed && !isDragging ? 0.95 : 1)
         .contentShape(Circle())
         .gesture(knobGesture)
         .accessibilityElement(children: .ignore)

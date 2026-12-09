@@ -39,7 +39,7 @@ struct ProfileView: View {
                 .frame(maxWidth: Metrics.contentWidth(isPad: isPad))
                 .frame(maxWidth: .infinity)
             }
-            .background(Palette.appBg.ignoresSafeArea())
+            .appBackdrop()
             .navigationBarHidden(true)
             .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }
             .navigationDestination(isPresented: $showSettings) { SettingsView().environmentObject(app) }

@@ -55,7 +55,7 @@ struct PlayerView: View {
             .frame(maxWidth: isPad ? 600 : .infinity)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .background(Palette.appBg.ignoresSafeArea())
+        .appBackdrop()
         .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
     }
 
