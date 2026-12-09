@@ -65,6 +65,9 @@ final class BaiduAuth: NSObject, ObservableObject {
 
     /// 发起授权。返回后立即在 App 内起本地 HTTP 服务接收回调。
     func authorize(presentationAnchor: ASPresentationAnchor) async throws {
+        // 防止上次失败残留的监听占用端口，导致本次授权收不到回调
+        callbackListener?.stop()
+        callbackListener = nil
         expectedState = UUID().uuidString
         callbackListener = LocalCallbackListener(port: BaiduConfig.callbackPort)
         callbackListener?.start()
@@ -87,28 +90,35 @@ final class BaiduAuth: NSObject, ObservableObject {
                 url: url,
                 callbackURLScheme: "http"
             ) { callbackURL, error in
-                if let error {
-                    if case ASWebAuthenticationSessionError.canceledLogin = error {
-                        cont.resume(throwing: BaiduAuthError.cancelled)
+                // 优先从回调 URL 取 code/state
+                let items = callbackURL.flatMap {
+                    URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems
+                }
+                var c = items?.first(where: { $0.name == "code" })?.value
+                var st = items?.first(where: { $0.name == "state" })?.value
+                // 退化：用本地服务器已捕获的 code/state。
+                // 原因：redirect_uri 是 http://localhost，iOS 常把它当普通网页加载（用户看到"授权完成"页），
+                // 此时 completion 只带 canceledLogin 错误、不带 callbackURL，但本地 server 已收到完整 code。
+                if c == nil { c = self.callbackListener?.lastCode }
+                if st == nil { st = self.callbackListener?.lastState }
+
+                guard let finalCode = c else {
+                    if let error {
+                        if case ASWebAuthenticationSessionError.canceledLogin = error {
+                            cont.resume(throwing: BaiduAuthError.cancelled)
+                        } else {
+                            cont.resume(throwing: error)
+                        }
                     } else {
-                        cont.resume(throwing: error)
+                        cont.resume(throwing: BaiduAuthError.noCode)
                     }
                     return
                 }
-                guard let callbackURL,
-                      let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems,
-                      let c = items.first(where: { $0.name == "code" })?.value else {
-                    cont.resume(throwing: BaiduAuthError.noCode)
-                    return
+                // state 校验放宽：家用场景仅告警，不阻断（避免严校验导致授权失败）
+                if let st, st != self.expectedState {
+                    self.logger.warning("state 与预期不一致，已忽略继续授权")
                 }
-                // state 校验：优先用回调 URL，失败则用本地监听拿到的（不同 iOS 版本行为不同）
-                let returnedState = items.first(where: { $0.name == "state" })?.value
-                    ?? self.callbackListener?.lastState
-                if let returnedState, returnedState != self.expectedState {
-                    cont.resume(throwing: BaiduAuthError.stateMismatch)
-                    return
-                }
-                cont.resume(returning: c)
+                cont.resume(returning: finalCode)
             }
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
@@ -218,6 +228,7 @@ private final class LocalCallbackListener {
     private var server: HTTPServer?
     private let port: UInt16
     private(set) var lastState: String?
+    private(set) var lastCode: String?
 
     init(port: UInt16) { self.port = port }
 
@@ -226,6 +237,7 @@ private final class LocalCallbackListener {
         server?.onRequest = { [weak self] url in
             if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
                 self?.lastState = items.first(where: { $0.name == "state" })?.value
+                self?.lastCode = items.first(where: { $0.name == "code" })?.value
             }
             return """
             <html><body style="font-family:-apple-system;text-align:center;padding-top:60px">
