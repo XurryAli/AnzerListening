@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import SwiftUI
+import Combine
 
 // MARK: - 纯值快照
 // 页面只渲染快照，不长期持有 SwiftData 对象，避免「删除计划 → 旧视图读已删除对象」闪退。
@@ -115,6 +116,7 @@ final class AppState: ObservableObject {
     private var pendingSeconds: [UUID: TimeInterval] = [:]
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
+    private var cancellables: Set<AnyCancellable> = []
 
     /// 本地音频缓存（下载 + 已下载管理）
     let cache = AudioCache.shared
@@ -123,6 +125,29 @@ final class AppState: ObservableObject {
     enum Tab: Int, Identifiable {
         case home, resource, settings
         var id: Int { rawValue }
+    }
+
+    init() {
+        // auth / audio / preview 都是嵌套的 ObservableObject。
+        // 视图只 `@EnvironmentObject var app`，SwiftUI **不会**因为它们内部 @Published 变化而刷新，
+        // 表现为"授权成功了但资源页还显示未连接""播放器状态不更新"。
+        // 这里统一把它们的变更转发给 AppState，所有页面一次修好。
+        auth.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        audio.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        preview.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        cache.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     func configure(context: ModelContext) {

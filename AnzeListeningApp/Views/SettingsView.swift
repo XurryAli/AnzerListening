@@ -157,7 +157,9 @@ struct SettingsView: View {
                 if app.auth.isAuthorized {
                     PrimaryButton(title: "断开百度网盘", symbol: "link.badge.plus") {
                         app.auth.disconnect()
-                        app.toast("已断开")
+                        // 断开后必须清掉网盘目录缓存，否则资源页还会显示旧列表
+                        app.netdisk.clearCachedLists()
+                        app.toast("已断开百度网盘")
                     }
                     .foregroundStyle(.white)
                 }

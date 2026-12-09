@@ -66,6 +66,17 @@ struct ResourceView: View {
                 }
             )
             .task { await load() }
+            .onChange(of: app.auth.isAuthorized) { _, authorized in
+                // 断开：立刻清空页面和缓存列表，避免"已断开但旧列表还在"
+                if !authorized {
+                    files = []
+                    path = []
+                    selection = []
+                    multiSelect = false
+                } else {
+                    Task { await load() }
+                }
+            }
             .sheet(isPresented: $showAuth) { authSheet }
             .navigationDestination(isPresented: $showDownloads) { DownloadListView().environmentObject(app) }
         }
@@ -343,7 +354,10 @@ struct ResourceView: View {
 
     // MARK: - 操作
     private func load() async {
-        guard app.auth.isAuthorized else { return }
+        guard app.auth.isAuthorized else {
+            files = []
+            return
+        }
         isLoading = true
         do {
             files = try await app.netdisk.list(path: currentPath)
@@ -353,6 +367,7 @@ struct ResourceView: View {
                 files = cached
                 app.toast("已显示缓存列表")
             } else {
+                files = []
                 app.toast(error.localizedDescription)
             }
         }
@@ -422,7 +437,12 @@ struct ResourceView: View {
                 FitText(text: "连接百度网盘", font: .system(size: 22, weight: .heavy))
                 FitText(text: "只读取 /apps/安泽听力宝/ 目录下的音频",
                         font: .system(size: 13), color: Palette.textSub, alignment: .center)
-                if BaiduConfig.isConfigured {
+                if app.auth.isAuthorized {
+                    BareIcon(symbol: "checkmark.seal.fill", size: 48, color: Palette.mint)
+                    FitText(text: "百度网盘已连接", font: .system(size: 22, weight: .heavy))
+                    FitText(text: "可以关闭这个窗口，去挑选音频了",
+                            font: .system(size: 13), color: Palette.textSub, alignment: .center)
+                } else if BaiduConfig.isConfigured {
                     PrimaryButton(title: "连接百度网盘", symbol: "link") {
                         Task {
                             do {
@@ -433,9 +453,12 @@ struct ResourceView: View {
                                     return UIWindow()
                                 }()
                                 try await app.auth.authorize(presentationAnchor: anchor)
-                                await load()
+                                // 再从 Keychain 校正一次，杜绝"授权成功但仍显示未连接"
+                                app.auth.refreshState()
                                 showAuth = false
+                                await load()
                             } catch {
+                                app.auth.refreshState()
                                 app.toast("授权失败：\(error.localizedDescription)")
                             }
                         }

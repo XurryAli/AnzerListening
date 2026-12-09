@@ -65,6 +65,10 @@ final class BaiduAuth: NSObject, ObservableObject {
     private var authSession: ASWebAuthenticationSession?
     private var callbackListener: LocalCallbackListener?
     private var expectedState = ""
+    /// 系统授权页是否已被关闭（用户手动点了 X）
+    private var authSessionDismissed = false
+    /// 系统授权页回调里直接带回来的 code（部分 iOS 版本会走这里）
+    private var pendingCode: String?
     private let logger = Logger(subsystem: "com.anze.listening", category: "auth")
 
     override init() {
@@ -72,7 +76,16 @@ final class BaiduAuth: NSObject, ObservableObject {
         isAuthorized = Keychain.hasToken
     }
 
-    /// 发起授权。返回后立即在 App 内起本地 HTTP 服务接收回调。
+    /// 发起授权。
+    ///
+    /// 关键：**不能依赖 `ASWebAuthenticationSession` 的 completion**。
+    /// 回调地址是 `http://localhost:8080/callback`，iOS 不把它当自定义 scheme，
+    /// 而是直接加载网页（家长看到"✓ 授权完成"页）。此时 completion 只有在
+    /// 家长**手动关掉那个页面**时才会触发 —— 不关就一直挂着，
+    /// 表现为"授权成功了但 App 还显示未连接"。
+    ///
+    /// 所以这里改成：起本地监听 → 开系统授权页 → **轮询监听拿 code**，
+    /// 一拿到就继续换 token，并主动收起授权页。
     func authorize(presentationAnchor: ASPresentationAnchor) async throws {
         // 凭证没注入（仓库占位符为空）就直接拦下，别去撞百度接口
         guard BaiduConfig.isConfigured else { throw BaiduAuthError.notConfigured }
@@ -81,8 +94,12 @@ final class BaiduAuth: NSObject, ObservableObject {
         callbackListener?.stop()
         callbackListener = nil
         expectedState = UUID().uuidString
-        callbackListener = LocalCallbackListener(port: BaiduConfig.callbackPort)
-        callbackListener?.start()
+        authSessionDismissed = false
+        pendingCode = nil
+
+        let listener = LocalCallbackListener(port: BaiduConfig.callbackPort)
+        listener.start()
+        callbackListener = listener
 
         var components = URLComponents(string: "https://openapi.baidu.com/oauth/2.0/authorize")!
         components.queryItems = [
@@ -95,55 +112,65 @@ final class BaiduAuth: NSObject, ObservableObject {
             URLQueryItem(name: "display", value: "mobile"),
             URLQueryItem(name: "force_login", value: "0")
         ]
-        guard let url = components.url else { throw BaiduAuthError.noCode }
-
-        let code = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: "http"
-            ) { callbackURL, error in
-                // 优先从回调 URL 取 code/state
-                let items = callbackURL.flatMap {
-                    URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems
-                }
-                var c = items?.first(where: { $0.name == "code" })?.value
-                var st = items?.first(where: { $0.name == "state" })?.value
-                // 退化：用本地服务器已捕获的 code/state。
-                // 原因：redirect_uri 是 http://localhost，iOS 常把它当普通网页加载（用户看到"授权完成"页），
-                // 此时 completion 只带 canceledLogin 错误、不带 callbackURL，但本地 server 已收到完整 code。
-                if c == nil { c = self.callbackListener?.lastCode }
-                if st == nil { st = self.callbackListener?.lastState }
-
-                guard let finalCode = c else {
-                    if let error {
-                        if case ASWebAuthenticationSessionError.canceledLogin = error {
-                            cont.resume(throwing: BaiduAuthError.cancelled)
-                        } else {
-                            cont.resume(throwing: error)
-                        }
-                    } else {
-                        cont.resume(throwing: BaiduAuthError.noCode)
-                    }
-                    return
-                }
-                // state 校验放宽：家用场景仅告警，不阻断（避免严校验导致授权失败）
-                if let st, st != self.expectedState {
-                    self.logger.warning("state 与预期不一致，已忽略继续授权")
-                }
-                cont.resume(returning: finalCode)
-            }
-            session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
-            self.authSession = session
-            session.start()
+        guard let url = components.url else {
+            listener.stop(); callbackListener = nil
+            throw BaiduAuthError.noCode
         }
 
-        callbackListener?.stop()
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "http") { [weak self] callbackURL, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.authSessionDismissed = true
+                if let callbackURL,
+                   let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems,
+                   let c = items.first(where: { $0.name == "code" })?.value, !c.isEmpty {
+                    self.pendingCode = c
+                }
+            }
+        }
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = false
+        authSession = session
+        session.start()
+
+        let code: String
+        do {
+            code = try await waitForCode(listener: listener)
+        } catch {
+            authSession?.cancel(); authSession = nil
+            listener.stop(); callbackListener = nil
+            throw error
+        }
+
+        // 拿到 code 就主动收起授权页，不用等家长自己关
+        authSession?.cancel()
+        authSession = nil
+        listener.stop()
         callbackListener = nil
+
         try await exchangeCodeForToken(code)
         isAuthorized = true
         message = "百度网盘已连接"
         logger.info("授权成功")
+    }
+
+    /// 轮询等待 code。授权页被关掉且确实没收到回调时才判定为取消。
+    private func waitForCode(listener: LocalCallbackListener) async throws -> String {
+        let deadline = Date().addingTimeInterval(180)
+        var dismissedAt: Date?
+
+        while Date() < deadline {
+            if let c = pendingCode, !c.isEmpty { return c }
+            if let c = listener.lastCode, !c.isEmpty { return c }
+
+            // 授权页已关闭：再给本地监听 2 秒补收（关闭和回调几乎同时发生）
+            if authSessionDismissed {
+                if dismissedAt == nil { dismissedAt = Date() }
+                if Date().timeIntervalSince(dismissedAt!) > 2 { throw BaiduAuthError.cancelled }
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        throw BaiduAuthError.noCode
     }
 
     /// 用 code 换 token；并负责过期前刷新。
@@ -182,6 +209,13 @@ final class BaiduAuth: NSObject, ObservableObject {
         Keychain.deleteAll()
         isAuthorized = false
         message = "已断开百度网盘"
+    }
+
+    /// 重新读取 Keychain 校正连接状态。
+    /// 授权成功后调用一次，避免"授权成功但页面还是未连接"。
+    func refreshState() {
+        let has = Keychain.hasToken
+        if isAuthorized != has { isAuthorized = has }
     }
 
     private func postToken(body: String) async throws -> TokenResponse {

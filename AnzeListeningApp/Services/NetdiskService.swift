@@ -158,6 +158,14 @@ final class NetdiskService: ObservableObject {
         return files
     }
 
+    /// 清空所有目录缓存。断开网盘时调用，避免"已断开但旧列表还在"。
+    func clearCachedLists() {
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("netdisk.list.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     /// 拿下载链接。注意：返回的是跳转链接，不是直链。
     /// 弱网下会重试两次，避免偶发的接口超时导致整首歌下不下来。
     func downloadLink(fsID: String) async throws -> URL {
