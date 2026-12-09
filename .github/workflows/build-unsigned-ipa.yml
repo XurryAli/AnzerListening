@@ -17,6 +17,23 @@ jobs:
       - name: 选择 Xcode
         run: sudo xcode-select -switch /Applications/Xcode.app
 
+      - name: 清理旧残留并诊断
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          echo "=== 当前 commit ==="
+          git rev-parse HEAD
+          echo "=== 清理前顶层结构 ==="
+          ls -la
+          echo "=== 强制清理：只保留新代码的白名单 ==="
+          find "$GITHUB_WORKSPACE" -maxdepth 1 -mindepth 1 \
+            ! -name '.git' \
+            ! -name '.github' \
+            ! -name 'AnzeListeningApp' \
+            ! -name 'AnzeListeningApp.xcodeproj' \
+            -exec rm -rf {} + 2>/dev/null || true
+          echo "=== 清理后顶层结构 ==="
+          ls -la
+
       - name: 定位项目并补全 scheme
         id: loc
         run: |
