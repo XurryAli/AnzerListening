@@ -8,10 +8,13 @@ struct PlanView: View {
     @Query private var plans: [Plan]
     @State private var showPlanEditor = false
     @State private var editingPlanID: UUID?
+    /// 从首页任务卡进来时，直接定位到这个计划的卡片（首页"点卡片看详情"）
+    var focusPlanID: UUID? = nil
 
     private var summaries: [PlanSummary] { app.planSummaries() }
 
     var body: some View {
+        ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
                     header
@@ -23,6 +26,7 @@ struct PlanView: View {
                                 editingPlanID = summary.id
                                 showPlanEditor = true
                             }
+                            .id(summary.id)
                         }
                     }
                 }
@@ -31,13 +35,23 @@ struct PlanView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 20)
             }
-            .background(Palette.appBg.ignoresSafeArea())
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $showPlanEditor) {
-                PlanWizardView(editingID: editingPlanID).environmentObject(app)
-                    .onDisappear { editingPlanID = nil }
+            .onAppear {
+                guard let focusPlanID else { return }
+                // 等一帧再滚，否则卡片还没布局完，scrollTo 会落空
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(focusPlanID, anchor: .top)
+                    }
+                }
             }
+        }
+        .background(Palette.appBg.ignoresSafeArea())
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $showPlanEditor) {
+            PlanWizardView(editingID: editingPlanID).environmentObject(app)
+                .onDisappear { editingPlanID = nil }
+        }
     }
 
     private var header: some View {

@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 struct PlayerView: View {
     @EnvironmentObject var app: AppState
@@ -31,8 +32,9 @@ struct PlayerView: View {
                 cover
                 titleBlock
                 seekBar
-                controls
+                // 反馈：功能行（倍速/复读/定时）放在主控之上，主播放键落在拇指最舒服的位置
                 tools
+                controls
                 if hasFailure { failureCard }
                 Spacer(minLength: 0)
             }
@@ -81,13 +83,17 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - 封面（准备中显示下载进度）
+    // MARK: - 封面（播放中显示音波动效；准备中显示下载进度）
 
     private var cover: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(LinearGradient(colors: [Palette.primaryLight, Color(hex: "FDE9E2")],
+                .fill(LinearGradient(colors: [Palette.primaryLight, Palette.sunLight.opacity(0.85)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+
+            // 内层柔光，让音波像浮在光里
+            RadialGradient(colors: [Palette.surface.opacity(0.55), Palette.surface.opacity(0)],
+                           center: .center, startRadius: 4, endRadius: 150)
 
             if app.preparing {
                 VStack(spacing: 12) {
@@ -110,14 +116,17 @@ struct PlayerView: View {
                             color: Palette.primaryDark, lines: 1, alignment: .center)
                 }
             } else {
-                Image(systemName: "headphones")
-                    .font(.system(size: 54, weight: .light))
-                    .foregroundStyle(Palette.primary.opacity(0.55))
+                // 参考网易云的黑胶音波：一根根立起来的圆头波柱，随音乐呼吸
+                WaveBarsView(isPlaying: audio.status == .playing)
             }
         }
         .frame(height: isPad ? 230 : 200)
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Palette.hairline, lineWidth: 1)
+        )
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 24)
@@ -246,6 +255,19 @@ struct PlayerView: View {
 
     // MARK: - 工具
 
+    /// 复读按钮的三段状态：未开始 → 已标 A（A 亮主题色）→ A–B 生效（整块高亮）
+    private var abTitle: String {
+        if audio.bRatio != nil { return "A–B" }
+        if audio.aRatio != nil { return "A" }
+        return "A⇄B"
+    }
+
+    private var abCaption: String {
+        if audio.bRatio != nil { return "复读中" }
+        if audio.aRatio != nil { return "再点设 B" }
+        return "复读"
+    }
+
     private var tools: some View {
         HStack(spacing: 10) {
             Menu {
@@ -264,13 +286,9 @@ struct PlayerView: View {
                          active: abs(audio.rate - 1) > 0.01)
             }
 
-            Button {
-                if audio.aRatio == nil { audio.setA() }
-                else if audio.bRatio == nil { audio.setB() }
-                else { audio.clearAB() }
-            } label: {
-                toolCell(title: audio.isABLooping ? "复读中" : "A⇄B", caption: "复读",
-                         active: audio.isABLooping, symbol: "repeat")
+            Button { handleABTap() } label: {
+                toolCell(title: abTitle, caption: abCaption,
+                         active: audio.aRatio != nil, symbol: "repeat")
             }
             .buttonStyle(.plain)
 
@@ -278,6 +296,25 @@ struct PlayerView: View {
                 toolCell(title: "定时", caption: "到时暂停", active: false, symbol: "moon")
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    /// 每一次点击都要有"看得见 + 摸得着"的反应，否则家长会以为没点上
+    private func handleABTap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if audio.duration <= 0 {
+            app.toast("音频还没加载完，稍等一下再标记")
+            return
+        }
+        if audio.aRatio == nil {
+            audio.setA()
+            app.toast("A 点已标记，再点一次设 B 点")
+        } else if audio.bRatio == nil {
+            audio.setB()
+            app.toast("A–B 区间复读已生效")
+        } else {
+            audio.clearAB()
+            app.toast("已取消复读")
         }
     }
 
@@ -290,12 +327,16 @@ struct PlayerView: View {
             }
             FitText(text: title, font: .system(size: 13, weight: .bold),
                     color: active ? Palette.primary : Palette.text, lines: 1, alignment: .center)
-            FitText(text: caption, font: .system(size: 10), color: Palette.textSub,
+            FitText(text: caption, font: .system(size: 10), color: active ? Palette.primary : Palette.textSub,
                     lines: 1, alignment: .center)
         }
         .frame(maxWidth: .infinity, minHeight: symbol == nil ? 52 : 62)
         .background(active ? Palette.primaryLight : Palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(active ? Palette.primary.opacity(0.55) : Palette.hairline, lineWidth: 1)
+        )
     }
 
     // MARK: - 失败提示
@@ -436,5 +477,44 @@ struct PlayerView: View {
             try? await Task.sleep(nanoseconds: UInt64(minutes * 60) * 1_000_000_000)
             audio.onSleepTimerFired?()
         }
+    }
+}
+
+// MARK: - 音波动效（参考网易云黑胶的音波）
+//
+// 用 `TimelineView(.animation)` 驱动：不额外开 Timer、退出页面自动停，
+// 暂停时把 `paused` 置 true，波柱静止在当前高度，不空转耗电。
+
+struct WaveBarsView: View {
+    let isPlaying: Bool
+    private let count = 19
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !isPlaying)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 5) {
+                ForEach(0..<count, id: \.self) { index in
+                    bar(index: index, time: time)
+                }
+            }
+            .frame(height: 120)
+            .frame(maxWidth: .infinity)
+        }
+        .accessibilityLabel(isPlaying ? "正在播放" : "已暂停")
+    }
+
+    private func bar(index: Int, time: Double) -> some View {
+        // 中间高、两边低，再叠一层不同频率的正弦让波柱错落
+        let fromCenter = abs(Double(index) - Double(count - 1) / 2) / (Double(count) / 2)
+        let shape = 1.0 - 0.55 * fromCenter
+        let phase = Double(index) * 0.62
+        let wave = 0.5 + 0.5 * sin(time * 2.3 + phase)
+        let amp = isPlaying ? (0.35 + 0.65 * wave) * shape : 0.22 * shape
+        let height = 14 + 78 * amp
+        return Capsule()
+            .fill(LinearGradient(colors: [Palette.primary, Palette.purple],
+                                 startPoint: .bottom, endPoint: .top))
+            .frame(width: 6, height: max(height, 8))
+            .opacity(isPlaying ? 0.55 + 0.45 * amp : 0.45)
     }
 }

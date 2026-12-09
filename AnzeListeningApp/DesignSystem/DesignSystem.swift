@@ -1,26 +1,41 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 色板（与 UI 设计方案一一对应）
+// MARK: - 色板（与 UI 设计方案一一对应 · 浅色/深色双套）
+//
+// 全部用 `Color(light:dark:)` 生成**系统动态色**：
+// 交给 UIKit 的 trait 决定当前用哪一套，SwiftUI 在系统切换深色时自动重绘，
+// 不需要在每个页面里读 `colorScheme` 再手动挑颜色 —— 也就不可能漏掉某个角落。
+//
+// 深色不是"把浅色调暗"：背景走暖调近黑（#14161B），卡片提亮一档（#1F242C）形成层次，
+// 强调色整体提亮 8~15% 并降低饱和度，避免在暗背景上刺眼。
 
 enum Palette {
-    static let appBg        = Color(hex: "FFFBF5")  // 暖奶油底
-    static let surface      = Color.white
-    static let primary      = Color(hex: "FF6B4A")  // 珊瑚橙 · 主操作
-    static let primaryDark  = Color(hex: "E85436")
-    static let primaryLight = Color(hex: "FFE8E1")
-    static let mint         = Color(hex: "3EC9B8")  // 薄荷绿 · 复习/完成
-    static let mintDark     = Color(hex: "0F8C7D")
-    static let mintLight    = Color(hex: "E2F8F4")
-    static let sky          = Color(hex: "5AA9E6")  // 天空蓝 · 资源
-    static let skyLight     = Color(hex: "E5F2FD")
-    static let sun          = Color(hex: "FFC93C")  // 阳光黄 · 进度
-    static let sunLight     = Color(hex: "FFF4D6")
-    static let purple       = Color(hex: "A78BFA")  // 薰衣草紫 · 统计/家长
-    static let purpleLight  = Color(hex: "F0EBFF")
-    static let text         = Color(hex: "2C3E50")
-    static let textSub      = Color(hex: "7A8899")
-    static let line         = Color(hex: "F0E6D8")
+    static let appBg        = Color(light: "FFFBF5", dark: "14161B")  // 暖奶油底 / 暖调近黑
+    static let surface      = Color(light: "FFFFFF", dark: "1F242C")  // 卡片
+    static let surfaceSoft  = Color(light: "FFF7EC", dark: "262C35")  // 次级卡片（凹陷感）
+    static let primary      = Color(light: "FF6B4A", dark: "FF7C5C")  // 珊瑚橙 · 主操作
+    static let primaryDark  = Color(light: "DC4A2C", dark: "FFA78F")
+    static let primaryLight = Color(light: "FFE8E1", dark: "3A2621")
+    static let mint         = Color(light: "3EC9B8", dark: "48D8C5")  // 薄荷绿 · 复习/完成
+    static let mintDark     = Color(light: "0B8074", dark: "6FE2D1")
+    static let mintLight    = Color(light: "E2F8F4", dark: "16302D")
+    static let sky          = Color(light: "5AA9E6", dark: "6FB9F1")  // 天空蓝 · 资源
+    static let skyDark      = Color(light: "2A73AD", dark: "A8D4FA")
+    static let skyLight     = Color(light: "E5F2FD", dark: "182838")
+    static let sun          = Color(light: "FFC93C", dark: "FFD35E")  // 阳光黄 · 进度
+    static let sunLight     = Color(light: "FFF4D6", dark: "352C15")
+    static let purple       = Color(light: "A78BFA", dark: "B49BFF")  // 薰衣草紫 · 统计/家长
+    static let purpleLight  = Color(light: "F0EBFF", dark: "26203D")
+    static let text         = Color(light: "2C3E50", dark: "F1F4F8")
+    static let textSub      = Color(light: "7A8899", dark: "9AA7B6")
+    static let line         = Color(light: "F0E6D8", dark: "2E3541")
+
+    /// 阴影：浅色用黑、深色几乎不可见（改用描边提层次）
+    static let shadow       = Color(light: "2C3E50", dark: "000000")
+    /// 卡片描边：浅色不用，深色靠 1pt 高光边勾出轮廓
+    /// 注意 `Color(hex:)` 对 8 位十六进制按 **AARRGGBB** 解析，所以高光白是 `14FFFFFF`
+    static let hairline     = Color(light: "00000000", dark: "14FFFFFF")
 }
 
 // MARK: - 尺寸常量
@@ -73,6 +88,45 @@ extension Color {
                   green: Double(g) / 255,
                   blue: Double(b) / 255,
                   opacity: Double(a) / 255)
+    }
+
+    /// 浅色/深色双套：随系统外观自动切换
+    init(light: String, dark: String) {
+        self.init(uiColor: UIColor { trait in
+            UIColor(hex: trait.userInterfaceStyle == .dark ? dark : light)
+        })
+    }
+}
+
+extension UIColor {
+    convenience init(hex: String) {
+        let raw = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var value: UInt64 = 0
+        Scanner(string: raw).scanHexInt64(&value)
+        let a, r, g, b: UInt64
+        switch raw.count {
+        case 3:
+            a = 255
+            r = ((value >> 8) & 0xF) * 17
+            g = ((value >> 4) & 0xF) * 17
+            b = (value & 0xF) * 17
+        case 6:
+            a = 255
+            r = (value >> 16) & 0xFF
+            g = (value >> 8) & 0xFF
+            b = value & 0xFF
+        case 8:
+            a = (value >> 24) & 0xFF
+            r = (value >> 16) & 0xFF
+            g = (value >> 8) & 0xFF
+            b = value & 0xFF
+        default:
+            a = 255; r = 0; g = 0; b = 0
+        }
+        self.init(red: CGFloat(r) / 255,
+                  green: CGFloat(g) / 255,
+                  blue: CGFloat(b) / 255,
+                  alpha: CGFloat(a) / 255)
     }
 }
 
@@ -179,7 +233,31 @@ struct Card<Content: View>: View {
             .padding(padding)
             .background(background)
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .shadow(color: Color.black.opacity(0.035), radius: 8, x: 0, y: 3)
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(Palette.hairline, lineWidth: 1)
+            )
+            .shadow(color: Palette.shadow.opacity(0.05), radius: 10, x: 0, y: 3)
+    }
+}
+
+// MARK: - 统一卡片外观
+//
+// 全 App 的卡片只走这一个修饰器，保证圆角、描边、阴影一致：
+// 浅色模式靠极淡阴影浮起，深色模式阴影几乎看不见，改由 1pt 高光描边勾轮廓。
+
+extension View {
+    func cardSurface(radius: CGFloat = Metrics.radiusCard,
+                     fill: Color = Palette.surface,
+                     shadow: Bool = true) -> some View {
+        self
+            .background(fill)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(Palette.hairline, lineWidth: 1)
+            )
+            .shadow(color: Palette.shadow.opacity(shadow ? 0.05 : 0), radius: 10, x: 0, y: 4)
     }
 }
 

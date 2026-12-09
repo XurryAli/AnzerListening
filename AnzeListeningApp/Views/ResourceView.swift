@@ -98,7 +98,7 @@ struct ResourceView: View {
         }
         .padding(11)
         .background(app.auth.isAuthorized ? Palette.skyLight : Palette.line)
-        .foregroundStyle(app.auth.isAuthorized ? Color(hex: "2E6E9E") : Palette.textSub)
+        .foregroundStyle(app.auth.isAuthorized ? Palette.skyDark : Palette.textSub)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture { if !app.auth.isAuthorized { authError = ""; showAuth = true } }
     }

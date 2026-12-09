@@ -13,6 +13,8 @@ struct HomeView: View {
     @State private var showSettings = false
     @State private var month = Date()
     @State private var selectedDay = DateUtil.startOfDay(Date())
+    /// 点任务卡进入「我的计划」时要定位到的那一个
+    @State private var focusPlanID: UUID?
 
     private var isPad: Bool { sizeClass == .regular }
     private var settings: Settings? { settingsQuery.first }
@@ -22,54 +24,76 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-        GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: Metrics.gap) {
+                VStack(alignment: .leading, spacing: 14) {
+                    heroHeader
                     calendarCard
+                    checkInRow
                     entryRow
                     dayTasksSection
                 }
-                .padding(.horizontal, isPad ? 24 : 16)
-                .padding(.top, 8)
-                .padding(.bottom, 96)
+                .padding(.horizontal, isPad ? 24 : 18)
+                // 整体往下移：原来内容贴着状态栏，视觉上"顶"在一起
+                .padding(.top, 26)
+                .padding(.bottom, 100)
                 .frame(maxWidth: Metrics.contentWidth(isPad: isPad))
                 .frame(maxWidth: .infinity)
             }
+            // 卡通背景：与顶部封面占位呼应（同一套配色、同样的圆头山丘与云朵）
+            .background(alignment: .top) { HomeBackdrop() }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showPlaylist) { PlaylistListView().environmentObject(app) }
+            .navigationDestination(isPresented: $showPlans) {
+                PlanView(focusPlanID: focusPlanID).environmentObject(app)
+            }
+            .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }
+            .navigationDestination(isPresented: $showSettings) { SettingsView().environmentObject(app) }
         }
-        .background(Palette.appBg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(isPresented: $showPlaylist) { PlaylistListView().environmentObject(app) }
-        .navigationDestination(isPresented: $showPlans) { PlanView().environmentObject(app) }
-        .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }
-        .navigationDestination(isPresented: $showSettings) { SettingsView().environmentObject(app) }
+    }
+
+    // MARK: - 顶部：封面占位 + 标题 + 工具
+
+    private var heroHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            CoverSlotView()
+
+            VStack(alignment: .leading, spacing: 3) {
+                FitText(text: "安安的学习日历", font: .system(size: 18, weight: .heavy), lines: 1)
+                FitText(text: DateUtil.yearMonthText(month),
+                        font: .system(size: 11, weight: .medium), color: Palette.textSub, lines: 1)
+            }
+            Spacer(minLength: 4)
+
+            heroToolButton(title: "最近学习", symbol: "clock.fill") { showStats = true }
+            heroToolButton(title: "设置", symbol: "gearshape.fill") { showSettings = true }
         }
+    }
+
+    private func heroToolButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                FitText(text: title, font: .system(size: 9.5, weight: .medium), lines: 1)
+            }
+            .foregroundStyle(Palette.textSub)
+            .frame(width: 46, height: 50)
+            .background(Palette.surface.opacity(0.92))
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .stroke(Palette.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     // MARK: - 学习日历卡
 
     private var calendarCard: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().fill(Palette.sunLight)
-                    Text("安").font(.system(size: 18, weight: .heavy)).foregroundStyle(Palette.primaryDark)
-                }
-                .frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 1) {
-                    FitText(text: "安安的学习日历", font: .system(size: 16, weight: .heavy), lines: 1)
-                    FitText(text: DateUtil.yearMonthText(month),
-                            font: .system(size: 11), color: Palette.textSub, lines: 1)
-                }
-                Spacer(minLength: 6)
-                headerButton(title: "最近学习", symbol: "clock.fill") { showStats = true }
-                headerButton(title: "设置", symbol: "gearshape.fill") { showSettings = true }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 6)
-
             // 月份 / 周切换
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { shiftRange(-1) } label: {
                     Image(systemName: "chevron.left").font(.system(size: 12, weight: .bold))
                         .foregroundStyle(Palette.textSub).frame(width: 30, height: 30)
@@ -87,50 +111,23 @@ struct HomeView: View {
                     month = Date()
                     selectedDay = DateUtil.startOfDay(Date())
                 } label: {
-                    FitText(text: "回今天", font: .system(size: 11, weight: .bold), color: Palette.primary, lines: 1)
+                    FitText(text: "回今天", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Palette.primaryLight)
+                        .background(Palette.primary)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 4)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
 
             CalendarGridView(month: $month, mode: calendarMode, selected: $selectedDay,
                              mark: { app.dayMark($0) })
-
-            // 打卡提示
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    FitText(text: isTodaySelected ? "完成今天的打卡吧" : "\(DateUtil.friendlyDate(selectedDay))的学习记录",
-                            font: .system(size: 13, weight: .bold), color: Color(hex: "6B5B2E"), lines: 1)
-                    FitText(text: "已听 \(selectedDoneCount) 个 · 待听 \(selectedPendingCount) 个",
-                            font: .system(size: 11), color: Color(hex: "8A7A4E"), lines: 1)
-                }
-                Spacer(minLength: 4)
-                Button {
-                    Task { await app.playDay(startingAt: nil, date: selectedDay,
-                                             queueName: isTodaySelected ? "今日任务" : DateUtil.friendlyDate(selectedDay) + "任务") }
-                } label: {
-                    FitText(text: selectedQueueCount > 0 ? "开始听›" : "暂无音频",
-                            font: .system(size: 12, weight: .bold), color: .white, lines: 1)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(selectedQueueCount > 0 ? Palette.purple : Palette.textSub)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(selectedQueueCount == 0)
-            }
-            .padding(10)
-            .background(Color(hex: "FFF6E0"))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
+                .padding(.bottom, 12)
         }
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
+        // 取消边框、去掉阴影：原来那层"深色描边感"就是阴影造成的
+        .cardSurface(shadow: false)
     }
 
     private var weekTitle: String {
@@ -150,16 +147,32 @@ struct HomeView: View {
         month = Calendar.current.date(byAdding: comps, to: month) ?? month
     }
 
-    private func headerButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: symbol).font(.system(size: 16))
-                FitText(text: title, font: .system(size: 10), lines: 1)
+    // MARK: - 打卡提示（无背景色）
+
+    private var checkInRow: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                FitText(text: isTodaySelected ? "完成今天的打卡吧" : "\(DateUtil.friendlyDate(selectedDay))的学习记录",
+                        font: .system(size: 13.5, weight: .heavy), lines: 1)
+                FitText(text: "已听 \(selectedDoneCount) 个 · 待听 \(selectedPendingCount) 个",
+                        font: .system(size: 11), color: Palette.textSub, lines: 1)
             }
-            .foregroundStyle(Palette.textSub)
-            .frame(width: 46)
+            Spacer(minLength: 4)
+            Button {
+                Task { await app.playDay(startingAt: nil, date: selectedDay,
+                                         queueName: isTodaySelected ? "今日任务" : DateUtil.friendlyDate(selectedDay) + "任务") }
+            } label: {
+                FitText(text: selectedQueueCount > 0 ? "开始听" : "暂无音频",
+                        font: .system(size: 12, weight: .bold), color: .white, lines: 1)
+                    .padding(.horizontal, 15).padding(.vertical, 8)
+                    .background(selectedQueueCount > 0 ? Palette.primary : Palette.textSub)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedQueueCount == 0)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
     }
 
     private var selectedGroups: [TaskGroup] { app.taskGroups(on: selectedDay) }
@@ -196,8 +209,7 @@ struct HomeView: View {
                 Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Palette.textSub)
             }
             .padding(13)
-            .background(Palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .cardSurface(radius: 18, shadow: false)
         }
         .buttonStyle(.plain)
     }
@@ -206,39 +218,18 @@ struct HomeView: View {
 
     private var dayTasksSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    FitText(text: isTodaySelected ? "今天任务" : "\(DateUtil.friendlyDate(selectedDay))任务",
-                            font: .system(size: 21, weight: .heavy), lines: 1)
-                    FitText(text: "\(selectedGroups.count) 个计划 · \(selectedPendingCount) 个待听",
-                            font: .system(size: 12), color: Palette.textSub, lines: 1)
-                }
-                Spacer(minLength: 4)
-                Button { app.completeAllTasks(dateKey: DateUtil.key(selectedDay)) } label: {
-                    FitText(text: "全部打卡", font: .system(size: 11, weight: .bold),
-                            color: canCheckSelected ? Palette.primary : Palette.textSub, lines: 1)
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(canCheckSelected ? Palette.primaryLight : Palette.appBg)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canCheckSelected)
-
-                Button { app.skipAllTasks(dateKey: DateUtil.key(selectedDay)) } label: {
-                    FitText(text: "全部请假", font: .system(size: 11, weight: .bold),
-                            color: canCheckSelected ? Palette.sun : Palette.textSub, lines: 1)
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(canCheckSelected ? Palette.sunLight : Palette.appBg)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canCheckSelected)
+            VStack(alignment: .leading, spacing: 2) {
+                FitText(text: isTodaySelected ? "今天任务" : "\(DateUtil.friendlyDate(selectedDay))任务",
+                        font: .system(size: 21, weight: .heavy), lines: 1)
+                FitText(text: "\(selectedGroups.count) 个计划 · \(selectedPendingCount) 个待听",
+                        font: .system(size: 12), color: Palette.textSub, lines: 1)
             }
 
             if !canCheckSelected {
                 HStack(spacing: 6) {
                     Image(systemName: "clock.badge.exclamationmark").font(.system(size: 11))
-                    FitText(text: "这一天还没到，只能查看安排，不能打卡", font: .system(size: 11), color: Palette.textSub, lines: 1)
+                    FitText(text: "这一天还没到，只能查看安排，不能打卡", font: .system(size: 11),
+                            color: Palette.textSub, lines: 1)
                 }
                 .foregroundStyle(Palette.textSub)
             }
@@ -249,7 +240,10 @@ struct HomeView: View {
                 ForEach(selectedGroups) { group in
                     TaskGroupCard(group: group, dateKey: DateUtil.key(selectedDay),
                                   canCheck: canCheckSelected,
-                                  onOpenPlan: { showPlans = true })
+                                  onOpenPlan: {
+                                      focusPlanID = group.planID
+                                      showPlans = true
+                                  })
                 }
             }
         }
@@ -273,8 +267,107 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 160)
         .padding()
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .cardSurface(radius: 20, shadow: false)
+    }
+}
+
+// MARK: - 顶部封面占位
+//
+// 没有图片资源：用渐变 + 表情 + 圆弧山丘拼一个"卡通封面"，
+// 既是封面位（以后换成绘本封面图即可），又能和背景的云朵山丘对上色。
+
+struct CoverSlotView: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(LinearGradient(colors: [Palette.sunLight, Palette.mintLight],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+
+            // 后景小山坡
+            VStack {
+                Spacer(minLength: 0)
+                Ellipse()
+                    .fill(Palette.mint.opacity(0.35))
+                    .frame(height: 26)
+                    .offset(y: 10)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+            // 小太阳
+            Circle()
+                .fill(Palette.sun.opacity(0.85))
+                .frame(width: 14, height: 14)
+                .offset(x: 19, y: -18)
+
+            // 主体形象（系统表情，随系统字体渲染，不需要资源文件）
+            Text("🐻")
+                .font(.system(size: 30))
+                .offset(y: -1)
+        }
+        .frame(width: 66, height: 66)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Palette.hairline, lineWidth: 1)
+        )
+        .shadow(color: Palette.shadow.opacity(0.07), radius: 8, x: 0, y: 4)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 卡通背景
+//
+// 一段柔光 + 两朵云 + 底部圆头山丘，全部用形状叠出来（矢量、深浅色都自适应）。
+// 透明度压得很低，保证正文可读性优先。
+
+struct HomeBackdrop: View {
+    var body: some View {
+        ZStack(alignment: .top) {
+            Palette.appBg.ignoresSafeArea()
+
+            // 顶部柔光（与封面占位的黄绿渐变同源）
+            RadialGradient(colors: [Palette.sunLight.opacity(0.9), Palette.sunLight.opacity(0)],
+                           center: .topLeading, startRadius: 10, endRadius: 340)
+                .frame(height: 360)
+                .offset(y: -60)
+
+            RadialGradient(colors: [Palette.mintLight.opacity(0.85), Palette.mintLight.opacity(0)],
+                           center: .topTrailing, startRadius: 10, endRadius: 300)
+                .frame(height: 340)
+                .offset(y: -80)
+
+            // 云朵
+            HStack(spacing: 18) {
+                cloud(width: 54, height: 20)
+                Spacer()
+                cloud(width: 40, height: 16)
+            }
+            .padding(.horizontal, 26)
+            .offset(y: 74)
+
+            // 底部山丘
+            VStack {
+                Spacer(minLength: 0)
+                Ellipse()
+                    .fill(Palette.mint.opacity(0.10))
+                    .frame(height: 240)
+                    .offset(y: 120)
+                Ellipse()
+                    .fill(Palette.sky.opacity(0.08))
+                    .frame(height: 190)
+                    .offset(y: 40)
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private func cloud(width: CGFloat, height: CGFloat) -> some View {
+        Capsule()
+            .fill(Palette.surface.opacity(0.75))
+            .frame(width: width, height: height)
+            .blur(radius: 0.5)
     }
 }
 
@@ -312,7 +405,6 @@ struct CalendarGridView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.bottom, 10)
     }
 
     private func dayCell(_ date: Date) -> some View {
@@ -333,7 +425,7 @@ struct CalendarGridView: View {
                     }
                     FitText(text: isToday ? "今" : "\(day)",
                             font: .system(size: 14, weight: isSelected || isToday ? .heavy : .semibold),
-                            color: isSelected ? (isToday ? Palette.primaryDark : Palette.primaryDark) : Palette.text,
+                            color: isSelected ? Palette.primaryDark : Palette.text,
                             lines: 1, alignment: .center)
                 }
                 .frame(width: 32, height: 32)
@@ -369,7 +461,7 @@ struct TaskGroupCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 头部
+            // 头部：整卡可点 → 计划详情
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     FitText(text: group.planName, font: .system(size: 15, weight: .heavy), lines: 1)
@@ -382,17 +474,14 @@ struct TaskGroupCard: View {
                                              queueName: group.planName) }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "play.fill").font(.system(size: 9, weight: .bold))
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
                         FitText(text: "播放", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(Palette.primary)
                     .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                Button { onOpenPlan() } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Palette.textSub)
                 }
                 .buttonStyle(.plain)
             }
@@ -408,7 +497,7 @@ struct TaskGroupCard: View {
                 statItem(symbol: "checkmark.circle", text: "\(group.doneCount)/\(group.audioCount)")
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+            .padding(.bottom, 8)
 
             Divider().background(Palette.line).padding(.horizontal, 14)
 
@@ -422,9 +511,10 @@ struct TaskGroupCard: View {
             }
             .padding(.vertical, 4)
         }
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
+        .cardSurface(radius: 20)
+        // 点卡片任意空白处进计划详情；行内的"播放/打卡"按钮优先级更高，不会被这里抢走
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onTapGesture { onOpenPlan() }
     }
 
     private func statItem(symbol: String, text: String) -> some View {
@@ -432,6 +522,7 @@ struct TaskGroupCard: View {
             Image(systemName: symbol).font(.system(size: 10))
             FitText(text: text, font: .system(size: 11, weight: .semibold), color: Palette.textSub, lines: 1)
         }
+        .foregroundStyle(Palette.textSub)
     }
 
     private func itemRow(_ item: TaskItemSnapshot, index: Int) -> some View {
@@ -484,7 +575,7 @@ struct TaskGroupCard: View {
     private func tag(_ text: String, _ color: Color) -> some View {
         FitText(text: text, font: .system(size: 9, weight: .bold), color: color, lines: 1)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(color.opacity(0.12))
+            .background(color.opacity(0.14))
             .clipShape(Capsule())
     }
 }

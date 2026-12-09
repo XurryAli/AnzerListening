@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var app: AppState
@@ -43,11 +44,12 @@ struct ContentView: View {
             if let message = app.toastMessage {
                 Text(message)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    // 深色模式下不能再用"深底白字"，否则变成白底白字
+                    .foregroundStyle(Color(light: "FFFFFF", dark: "1B1F26"))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Palette.text.opacity(0.92))
+                    .background(Color(light: "2C3E50", dark: "E8EDF3").opacity(0.94))
                     .clipShape(Capsule())
                     .padding(.horizontal, 32)
                     .padding(.bottom, 64)
@@ -95,6 +97,11 @@ struct FloatingPlayer: View {
     @ObservedObject var audio: AudioEngine
     @Binding var expanded: Bool
 
+    /// 停稳后的位置（相对右下角锚点的偏移，往左上是负值）
+    @State private var settled: CGSize = .zero
+    /// 手指拖动过程中的临时偏移
+    @State private var dragging: CGSize = .zero
+
     private var title: String {
         let value = audio.currentTrackTitle
         return value.isEmpty ? "正在播放" : value
@@ -110,36 +117,71 @@ struct FloatingPlayer: View {
         Group {
             if expanded { card } else { knob }
         }
+        .offset(x: settled.width + dragging.width, y: settled.height + dragging.height)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: expanded)
+        .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.78), value: settled)
+        .simultaneousGesture(dragGesture)
     }
 
-    // MARK: 收起：圆形图标
+    // MARK: 拖动
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                dragging = value.translation
+            }
+            .onEnded { value in
+                let next = CGSize(width: settled.width + value.translation.width,
+                                  height: settled.height + value.translation.height)
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    settled = clamped(next)
+                    dragging = .zero
+                }
+            }
+    }
+
+    /// 限制在屏幕内，不会被拖出可视区域
+    private func clamped(_ raw: CGSize) -> CGSize {
+        let screen = UIScreen.main.bounds
+        // 锚点在右下角：向左、向上都是负值
+        let minX = -(screen.width - 92)
+        let minY = -(screen.height * 0.62)
+        return CGSize(width: min(max(raw.width, minX), 0),
+                      height: min(max(raw.height, minY), 0))
+    }
+
+    // MARK: 收起：圆形毛玻璃按钮 + 声波图标
 
     private var knob: some View {
         Button { expanded = true } label: {
             ZStack {
-                Circle().fill(Palette.primary)
+                // 系统毛玻璃底（深浅色自动适配）
+                Circle().fill(.ultraThinMaterial)
+                Circle().fill(Palette.primary.opacity(0.16))
+                Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+
                 if busy {
                     // 下载/加载中：环形进度
                     Circle()
-                        .stroke(Color.white.opacity(0.3), lineWidth: 3)
+                        .stroke(Palette.primary.opacity(0.22), lineWidth: 3)
                         .frame(width: 40, height: 40)
                     Circle()
                         .trim(from: 0, to: max(0.04, app.preparing ? app.downloadProgress : 0.04))
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .stroke(Palette.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .frame(width: 40, height: 40)
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Palette.primary)
                 } else {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundStyle(.white)
+                    Image(systemName: "waveform")
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(Palette.primary)
+                        .symbolEffect(.variableColor.iterative.nonReversing, isActive: isPlaying)
                 }
             }
-            .frame(width: 52, height: 52)
-            .shadow(color: Palette.primary.opacity(0.35), radius: 10, x: 0, y: 4)
+            .frame(width: 56, height: 56)
+            .shadow(color: Palette.shadow.opacity(0.18), radius: 12, x: 0, y: 5)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("展开播放控制")
@@ -242,8 +284,6 @@ struct FloatingPlayer: View {
         }
         .padding(12)
         .frame(width: 248)
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: Color.black.opacity(0.14), radius: 16, x: 0, y: 6)
+        .cardSurface(radius: 20)
     }
 }
