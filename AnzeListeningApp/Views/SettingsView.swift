@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var answer = ""
     @State private var gateError = false
     @State private var showPlanEdit = false
+    @State private var showDownloads = false
 
     private var settings: Settings? { settingsQuery.first }
 
@@ -25,6 +26,7 @@ struct SettingsView: View {
         .sheet(isPresented: $showPlanEdit) {
             PlanEditView().environmentObject(app)
         }
+        .sheet(isPresented: $showDownloads) { downloadSheet }
     }
 
     // MARK: 家长门
@@ -101,13 +103,20 @@ struct SettingsView: View {
                     cloudRow
                     navRow(icon: "externaldrive.fill", title: "下载管理",
                            sub: "已下载 \(downloadedCount) 个 · \(totalSize)",
-                           color: Palette.mint) { }
+                           color: Palette.mint) { showDownloads = true }
                     toggleRow(icon: "hand.raised.fill", title: "家长门",
                               sub: "设置入口需要算术题",
                               isOn: Binding(
                                 get: { settings?.parentalGateEnabled ?? true },
                                 set: { settings?.parentalGateEnabled = $0; try? context.save() }
                               ))
+                    toggleRow(icon: "rectangle.on.rectangle.fill", title: "极简模式",
+                              sub: "首页只留大播放键",
+                              isOn: Binding(
+                                get: { settings?.isSimpleMode ?? false },
+                                set: { settings?.isSimpleMode = $0; try? context.save() }
+                              ))
+                    rateOptionsRow
                 }
 
                 if app.auth.isAuthorized {
@@ -192,6 +201,77 @@ struct SettingsView: View {
             Toggle("", isOn: isOn).labelsHidden().tint(Palette.mint)
         }
         .padding(14)
+    }
+
+    private var rateOptionsRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FitText(text: "可用倍速", font: .system(size: 13, weight: .bold))
+            HStack(spacing: 6) {
+                ForEach([0.6, 0.8, 1.0, 1.2, 1.5], id: \.self) { rate in
+                    let enabled = (settings?.playbackRateOptions ?? []).contains(rate)
+                    Button {
+                        guard var options = settings?.playbackRateOptions else { return }
+                        if enabled {
+                            if options.count > 1 { options.removeAll { $0 == rate } }
+                        } else {
+                            options.append(rate)
+                            options.sort()
+                        }
+                        settings?.playbackRateOptions = options
+                        try? context.save()
+                    } label: {
+                        FitText(text: String(format: "%.1f×", rate),
+                                font: .system(size: 12, weight: .bold),
+                                color: enabled ? .white : Palette.textSub, lines: 1, alignment: .center)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(enabled ? Palette.primary : Palette.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+    }
+
+    private var downloadedTracks: [Track] { tracks.filter { $0.isDownloaded } }
+
+    private var downloadSheet: some View {
+        NavigationStack {
+            List {
+                if downloadedTracks.isEmpty {
+                    FitText(text: "还没有下载任何音频", font: .system(size: 13), color: Palette.textSub)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                } else {
+                    ForEach(downloadedTracks) { track in
+                        HStack(spacing: 10) {
+                            Image(systemName: "music.note").foregroundStyle(Palette.mintDark)
+                            VStack(alignment: .leading, spacing: 2) {
+                                FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
+                                FitText(text: String(format: "%.1f MB", Double(NetdiskService.fileSizeOnDisk(fileName: track.localFileName ?? "")) / 1024 / 1024),
+                                        font: .system(size: 11), color: Palette.textSub)
+                            }
+                            Spacer(minLength: 4)
+                            Button { app.deleteDownload(track) } label: {
+                                Image(systemName: "trash").foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .onDelete { offsets in
+                        for index in offsets where index < downloadedTracks.count {
+                            app.deleteDownload(downloadedTracks[index])
+                        }
+                    }
+                }
+            }
+            .navigationTitle("下载管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { showDownloads = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private var downloadedCount: Int { tracks.filter { $0.isDownloaded }.count }

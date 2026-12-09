@@ -46,7 +46,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { app.refreshPlan() }
+            if phase == .active {
+                app.refreshPlan()
+                app.loadDailySeconds()
+            }
         }
     }
 
@@ -115,7 +118,7 @@ private struct PlayerPlaceholderView: View {
                         font: .system(size: 20, weight: .bold), lines: 2, alignment: .center)
                 PrimaryButton(title: app.audio.status == .playing ? "回到播放页" : "开始今日熏听") {
                     if app.audio.status == .stopped {
-                        app.playToday()
+                        Task { await app.playToday() }
                     } else {
                         app.showingPlayer = true
                     }
@@ -124,6 +127,10 @@ private struct PlayerPlaceholderView: View {
             }
             .padding()
         }
-        .onAppear { if app.audio.status == .stopped { app.playToday() } }
+        .onAppear {
+            if app.audio.status == .stopped {
+                Task { await app.playToday() }
+            }
+        }
     }
 }

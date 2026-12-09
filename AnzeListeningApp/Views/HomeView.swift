@@ -5,20 +5,24 @@ struct HomeView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Query private var settingsQuery: [Settings]
+    @State private var showPlaylist = false
 
     private var isPad: Bool { sizeClass == .regular }
     private var settings: Settings? { settingsQuery.first }
+    private var simpleMode: Bool { settings?.isSimpleMode ?? false }
 
     var body: some View {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
-                    greeting
-                    progressCard
-                    if app.activePlan != nil { planStrip }
+                    if !simpleMode {
+                        greeting
+                        progressCard
+                        if app.activePlan != nil { planStrip }
+                    }
                     todayLabel
                     heroCard(width: geo.size.width)
-                    quickGrid
+                    if !simpleMode { quickGrid }
                 }
                 .padding(.horizontal, isPad ? 24 : 20)
                 .padding(.top, 8)
@@ -28,6 +32,7 @@ struct HomeView: View {
             }
         }
         .background(Palette.appBg.ignoresSafeArea())
+        .sheet(isPresented: $showPlaylist) { playlistSheet }
     }
 
     // MARK: 问候
@@ -112,13 +117,18 @@ struct HomeView: View {
 
     // MARK: 今日听单标题
     private var todayLabel: some View {
-        HStack {
-            FitText(text: "今日听单 · \(app.todayTracks().count) 首",
-                    font: .system(size: 13, weight: .bold), color: Palette.textSub)
-            Spacer(minLength: 8)
-            FitText(text: "🔥 坚持打卡", font: .system(size: 12, weight: .semibold), color: Palette.primary)
+        Button { showPlaylist = true } label: {
+            HStack {
+                FitText(text: "今日听单 · \(app.todayTracks().count) 首 ›",
+                        font: .system(size: 13, weight: .bold), color: Palette.textSub)
+                Spacer(minLength: 8)
+                if !simpleMode {
+                    FitText(text: "🔥 坚持打卡", font: .system(size: 12, weight: .semibold), color: Palette.primary)
+                }
+            }
+            .padding(.horizontal, 2)
         }
-        .padding(.horizontal, 2)
+        .buttonStyle(.plain)
     }
 
     // MARK: 主角：大播放键
@@ -147,7 +157,7 @@ struct HomeView: View {
                         font: .system(size: 13), color: .white.opacity(0.92), lines: 1)
 
                 HStack(spacing: 14) {
-                    Button { app.playToday() } label: {
+                    Button { Task { await app.playToday() } } label: {
                         ZStack {
                             Circle().fill(.white)
                             Image(systemName: "play.fill")
@@ -208,6 +218,62 @@ struct HomeView: View {
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 今日听单管理
+
+private extension HomeView {
+    var playlistSheet: some View {
+        NavigationStack {
+            List {
+                if app.todayTracks().isEmpty {
+                    FitText(text: "听单还是空的，去资源库选几首吧", font: .system(size: 13), color: Palette.textSub)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                } else {
+                    ForEach(Array(app.todayTracks().enumerated()), id: \.element.id) { index, track in
+                        HStack(spacing: 10) {
+                            Image(systemName: "music.note").font(.system(size: 14)).foregroundStyle(Palette.mintDark)
+                            VStack(alignment: .leading, spacing: 2) {
+                                FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
+                                FitText(text: "第 \(index + 1) 首", font: .system(size: 11), color: Palette.textSub)
+                            }
+                            Spacer(minLength: 4)
+                            Button { Task { await app.play(track: track) } } label: {
+                                Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
+                            }
+                            .buttonStyle(.plain)
+                            Button { app.removeFromToday(trackID: track.id) } label: {
+                                Image(systemName: "minus.circle.fill").font(.system(size: 20)).foregroundStyle(Palette.textSub)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .onMove { offsets, destination in
+                        app.moveTodayTrack(from: offsets, to: destination)
+                    }
+                    .onDelete { offsets in
+                        let tracks = app.todayTracks()
+                        for index in offsets where index < tracks.count {
+                            app.removeFromToday(trackID: tracks[index].id)
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("今日听单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { EditButton() }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("清空") { app.clearToday() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showPlaylist = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

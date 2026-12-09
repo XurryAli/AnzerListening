@@ -18,11 +18,28 @@ struct PlanEditView: View {
     @State private var startDate = Date()
     @State private var selectedDay = 1
     @State private var chosenTrackIDs: Set<UUID> = []
+    @State private var trackStartDates: [UUID: Date] = [:]
     @State private var dayAssignments: [Int: [UUID]] = [:]
     @State private var showTrackPicker = false
     @State private var saved = false
 
     private var editingPlan: Plan? { plans.first }
+
+    private var plannedTrackIDs: [UUID] {
+        mode == .ebbinghaus
+            ? Array(chosenTrackIDs)
+            : Array(Set(dayAssignments.values.flatMap { $0 }))
+    }
+
+    private var estimatedDailySeconds: TimeInterval {
+        let ids = plannedTrackIDs
+        guard !ids.isEmpty else { return 0 }
+        let total = ids.compactMap { id in allTracks.first(where: { $0.id == id })?.duration }.reduce(0, +)
+        let days = max(totalDays, 1)
+        return total / Double(days)
+    }
+
+    private var overLimit: Bool { estimatedDailySeconds > app.dailyLimitSeconds() }
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -33,6 +50,7 @@ struct PlanEditView: View {
                 basicSection
                 if mode == .manual { manualSection }
                 if mode == .ebbinghaus { ebbinghausSection }
+                managementSection
                 saveButton
             }
             .padding(20)
@@ -129,6 +147,17 @@ struct PlanEditView: View {
                 }
                 DatePicker("起始日期", selection: $startDate, displayedComponents: .date)
                     .font(.system(size: 14, weight: .semibold))
+
+                if overLimit {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 13))
+                        FitText(text: "预计每天 \(Int(estimatedDailySeconds / 60)) 分钟，超过当前上限 \(app.dailyLimitSeconds() / 60) 分钟。到点会停止，复习会优先保留。",
+                                font: .system(size: 11), color: Palette.primaryDark, lines: 3)
+                    }
+                    .padding(10)
+                    .background(Palette.primaryLight)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
             }
         }
     }
@@ -199,6 +228,12 @@ struct PlanEditView: View {
             }.frame(width: 34, height: 34).fixedSize()
             FitText(text: track?.title ?? "音频", font: .system(size: 13, weight: .semibold), lines: 1)
             Spacer(minLength: 4)
+            Button { moveTrack(trackID, in: day, direction: -1) } label: {
+                Image(systemName: "chevron.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.textSub)
+            }
+            Button { moveTrack(trackID, in: day, direction: 1) } label: {
+                Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.textSub)
+            }
             Button {
                 dayAssignments[day]?.removeAll(where: { $0 == trackID })
             } label: {
@@ -231,17 +266,27 @@ struct PlanEditView: View {
                             font: .system(size: 12), color: Palette.textSub)
                         .frame(maxWidth: .infinity, minHeight: 56)
                 } else {
-                    ForEach(Array(chosenTrackIDs), id: \.self) { tid in
-                        HStack(spacing: 10) {
-                            IconSlot(symbol: "music.note", foreground: Palette.purple,
-                                     background: Palette.purpleLight, size: 14, slot: 32)
-                            FitText(text: allTracks.first(where: { $0.id == tid })?.title ?? "音频",
-                                    font: .system(size: 13, weight: .semibold), lines: 1)
-                            Spacer(minLength: 4)
-                            Button { chosenTrackIDs.remove(tid) } label: {
-                                Image(systemName: "minus.circle.fill").font(.system(size: 18)).foregroundStyle(Palette.primary)
+                    ForEach(Array(chosenTrackIDs).sorted(by: { (trackStartDates[$0] ?? startDate) < (trackStartDates[$1] ?? startDate) }), id: \.self) { tid in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                IconSlot(symbol: "music.note", foreground: Palette.purple,
+                                         background: Palette.purpleLight, size: 14, slot: 32)
+                                FitText(text: allTracks.first(where: { $0.id == tid })?.title ?? "音频",
+                                        font: .system(size: 13, weight: .semibold), lines: 1)
+                                Spacer(minLength: 4)
+                                Button { chosenTrackIDs.remove(tid); trackStartDates.removeValue(forKey: tid) } label: {
+                                    Image(systemName: "minus.circle.fill").font(.system(size: 18)).foregroundStyle(Palette.primary)
+                                }
                             }
+                            DatePicker("这首的新听日", selection: Binding(
+                                get: { trackStartDates[tid] ?? startDate },
+                                set: { trackStartDates[tid] = $0 }
+                            ), displayedComponents: .date)
+                            .font(.system(size: 11))
                         }
+                        .padding(9)
+                        .background(Palette.appBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
 
@@ -265,6 +310,32 @@ struct PlanEditView: View {
                 }
             }
         }
+    }
+
+    private var managementSection: some View {
+        HStack(spacing: 10) {
+            if let plan = editingPlan {
+                Button {
+                    app.togglePlanPaused()
+                } label: {
+                    FitText(text: plan.isPaused ? "恢复计划" : "暂停计划",
+                            font: .system(size: 13, weight: .bold), color: Palette.primary, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Palette.primaryLight)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                Button {
+                    app.deletePlan()
+                    dismiss()
+                } label: {
+                    FitText(text: "删除计划", font: .system(size: 13, weight: .bold), color: .red, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.red.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private var saveButton: some View {
@@ -319,12 +390,27 @@ struct PlanEditView: View {
 
     private func toggleTrack(_ id: UUID) {
         if mode == .ebbinghaus {
-            if chosenTrackIDs.contains(id) { chosenTrackIDs.remove(id) } else { chosenTrackIDs.insert(id) }
+            if chosenTrackIDs.contains(id) {
+                chosenTrackIDs.remove(id)
+                trackStartDates.removeValue(forKey: id)
+            } else {
+                chosenTrackIDs.insert(id)
+                trackStartDates[id] = startDate
+            }
         } else {
             var arr = dayAssignments[selectedDay] ?? []
             if arr.contains(id) { arr.removeAll(where: { $0 == id }) } else { arr.append(id) }
             dayAssignments[selectedDay] = arr
         }
+    }
+
+    private func moveTrack(_ id: UUID, in day: Int, direction: Int) {
+        guard var ids = dayAssignments[day],
+              let index = ids.firstIndex(of: id) else { return }
+        let target = index + direction
+        guard target >= 0, target < ids.count else { return }
+        ids.swapAt(index, target)
+        dayAssignments[day] = ids
     }
 
     // MARK: 加载 / 保存
@@ -338,7 +424,9 @@ struct PlanEditView: View {
         useDay30 = plan.useDay30
         startDate = plan.startDate
         if mode == .ebbinghaus {
-            chosenTrackIDs = Set(existingItems.filter { $0.planID == plan.id && $0.isNew }.map { $0.trackID })
+            let newItems = existingItems.filter { $0.planID == plan.id && $0.isNew }
+            chosenTrackIDs = Set(newItems.map { $0.trackID })
+            for item in newItems { trackStartDates[item.trackID] = item.learnDate }
         } else {
             for day in planDays where day.planID == plan.id {
                 dayAssignments[day.dayIndex] = day.trackIDs
@@ -381,10 +469,11 @@ struct PlanEditView: View {
             }
         case .ebbinghaus:
             plan.trackIDs = Array(chosenTrackIDs)
+            var learnDates: [UUID: Date] = [:]
+            for id in chosenTrackIDs { learnDates[id] = trackStartDates[id] ?? startDate }
             let items = PlanEngine.buildEbbinghaus(
                 planID: plan.id,
-                trackIDs: plan.trackIDs,
-                learnDate: startDate,
+                learnDates: learnDates,
                 useDay30: useDay30
             )
             for item in items { context.insert(item) }

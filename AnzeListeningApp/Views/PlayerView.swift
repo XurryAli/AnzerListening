@@ -12,6 +12,12 @@ struct PlayerView: View {
     private var isPad: Bool { sizeClass == .regular }
     private var audio: AudioEngine { app.audio }
     private var rates: [Double] { settingsQuery.first?.playbackRateOptions ?? [0.6, 0.8, 1.0, 1.2, 1.5] }
+    private var queueCount: Int { app.todayTracks().count }
+    private var queueIndex: Int {
+        guard let id = app.currentTrackID,
+              let index = app.todayTracks().firstIndex(where: { $0.id == id }) else { return 0 }
+        return index + 1
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -75,7 +81,9 @@ struct PlayerView: View {
         VStack(spacing: 3) {
             FitText(text: audio.currentTrackTitle.isEmpty ? "—" : audio.currentTrackTitle,
                     font: .system(size: 20, weight: .heavy), lines: 2, alignment: .center)
-            FitText(text: "倍速 \(String(format: "%.1f", audio.rate))× · 变速不变调",
+            FitText(text: queueCount > 0
+                    ? "第 \(queueIndex) / \(queueCount) 首 · 倍速 \(String(format: "%.1f", audio.rate))× · 变速不变调"
+                    : "倍速 \(String(format: "%.1f", audio.rate))× · 变速不变调",
                     font: .system(size: 12), color: Palette.textSub, lines: 1, alignment: .center)
         }
     }
@@ -111,9 +119,13 @@ struct PlayerView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 24) {
+        HStack(spacing: 14) {
+            Button { app.playPrevious() } label: {
+                BareIcon(symbol: "backward.fill", size: 20)
+            }
+            .accessibilityLabel("上一首")
             Button { audio.skip(seconds: -15) } label: {
-                BareIcon(symbol: "gobackward.15", size: 26)
+                BareIcon(symbol: "gobackward.15", size: 24)
             }
             Button { audio.toggle() } label: {
                 ZStack {
@@ -128,8 +140,12 @@ struct PlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(audio.status == .playing ? "暂停" : "播放")
             Button { audio.skip(seconds: 15) } label: {
-                BareIcon(symbol: "goforward.15", size: 26)
+                BareIcon(symbol: "goforward.15", size: 24)
             }
+            Button { app.playNext() } label: {
+                BareIcon(symbol: "forward.fill", size: 20)
+            }
+            .accessibilityLabel("下一首")
         }
     }
 

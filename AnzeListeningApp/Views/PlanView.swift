@@ -114,34 +114,37 @@ struct PlanView: View {
     }
 
     private func trackRow(_ track: Track) -> some View {
-        Button { selectedTrackID = track.id } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.mintLight)
-                    Text("🎵").font(.system(size: 18))
-                }
-                .frame(width: 42, height: 42).fixedSize()
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        FitText(text: track.title, font: .system(size: 13, weight: .bold), lines: 1)
-                        if isNewTrack(track.id) {
-                            StateTag(kind: .new)
-                        } else if let stage = stageText(for: track.id) {
-                            StateTag(kind: .review, suffix: " \(stage)")
-                        }
-                    }
-                    FitText(text: "\(DateUtil.timeString(track.duration)) · \(track.album ?? "音频")",
-                            font: .system(size: 11), color: Palette.textSub, lines: 1)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Palette.textSub)
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.mintLight)
+                Text("🎵").font(.system(size: 18))
             }
-            .padding(11)
-            .background(Palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(width: 42, height: 42).fixedSize()
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    FitText(text: track.title, font: .system(size: 13, weight: .bold), lines: 1)
+                    if isNewTrack(track.id) {
+                        StateTag(kind: .new)
+                    } else if let stage = stageText(for: track.id) {
+                        StateTag(kind: .review, suffix: " \(stage)")
+                    }
+                }
+                FitText(text: "\(DateUtil.timeString(track.duration)) · \(track.album ?? "音频")",
+                        font: .system(size: 11), color: Palette.textSub, lines: 1)
+            }
+            Spacer(minLength: 4)
+            Button { Task { await app.play(track: track) } } label: {
+                Image(systemName: "play.circle.fill").font(.system(size: 24)).foregroundStyle(Palette.primary)
+            }
+            .buttonStyle(.plain)
+            Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Palette.textSub)
         }
-        .buttonStyle(.plain)
+        .padding(11)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { selectedTrackID = track.id }
     }
 
     private var legend: some View {
@@ -212,6 +215,28 @@ private struct TimelineSheet: View {
                 .padding(14)
                 .background(Palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                HStack(spacing: 10) {
+                    Button {
+                        app.markEbbinghausDone(trackID: trackID)
+                        dismiss()
+                    } label: {
+                        FitText(text: "听完打勾", font: .system(size: 13, weight: .bold), color: .white, alignment: .center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Palette.mint)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                    Button {
+                        app.markEbbinghausMastered(trackID: trackID)
+                        dismiss()
+                    } label: {
+                        FitText(text: "已掌握", font: .system(size: 13, weight: .bold), color: Palette.purple, alignment: .center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Palette.purpleLight)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    }
+                }
+                .buttonStyle(.plain)
             }
             Spacer()
         }

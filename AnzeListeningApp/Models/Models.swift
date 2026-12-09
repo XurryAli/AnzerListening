@@ -89,7 +89,8 @@ enum DailyPlanSource: String, Codable {
 final class Track {
     var id: UUID
     var title: String
-    var remotePath: String          // 网盘相对路径（相对 /apps/安泽听力宝/）
+    var remotePath: String          // 网盘绝对路径（/apps/安泽听力宝/...）
+    var fsID: String?               // 百度网盘 fs_id，在线播放必需
     var localFileName: String?      // 已下载时沙盒 Documents 下的文件名
     var duration: TimeInterval
     var fileSize: Int64
@@ -100,6 +101,7 @@ final class Track {
         id: UUID = UUID(),
         title: String,
         remotePath: String,
+        fsID: String? = nil,
         localFileName: String? = nil,
         duration: TimeInterval = 0,
         fileSize: Int64 = 0,
@@ -109,6 +111,7 @@ final class Track {
         self.id = id
         self.title = title
         self.remotePath = remotePath
+        self.fsID = fsID
         self.localFileName = localFileName
         self.duration = duration
         self.fileSize = fileSize
@@ -347,6 +350,7 @@ final class Settings {
     var gateAnswer: String
     var lastResetDateKey: String
     var playbackRateOptions: [Double]  // 倍速范围（家长门后可改）
+    var isSimpleMode: Bool?            // 孩子端极简模式（可选，兼容旧数据）
 
     init(
         dailyLimitMinutes: Int = 20,
@@ -354,7 +358,8 @@ final class Settings {
         parentalGateEnabled: Bool = true,
         gateAnswer: String = "15",
         lastResetDateKey: String = "",
-        playbackRateOptions: [Double] = [0.6, 0.8, 1.0, 1.2, 1.5]
+        playbackRateOptions: [Double] = [0.6, 0.8, 1.0, 1.2, 1.5],
+        isSimpleMode: Bool = false
     ) {
         self.dailyLimitMinutes = dailyLimitMinutes
         self.sleepTimerMinutes = sleepTimerMinutes
@@ -362,5 +367,6 @@ final class Settings {
         self.gateAnswer = gateAnswer
         self.lastResetDateKey = lastResetDateKey
         self.playbackRateOptions = playbackRateOptions
+        self.isSimpleMode = isSimpleMode
     }
 }

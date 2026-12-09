@@ -48,6 +48,30 @@ enum PlanEngine {
         return items
     }
 
+    /// 每首音频可有自己的起始日，支持多首并行但起始日不同。
+    static func buildEbbinghaus(
+        planID: UUID,
+        learnDates: [UUID: Date],
+        useDay30: Bool
+    ) -> [EbbinghausItem] {
+        let stages: [EbbinghausStage] = useDay30
+            ? [.new] + EbbinghausStage.defaultReviewStages + [.d30]
+            : [.new] + EbbinghausStage.defaultReviewStages
+        var items: [EbbinghausItem] = []
+        for (trackID, learnDate) in learnDates {
+            for stage in stages {
+                items.append(EbbinghausItem(
+                    planID: planID,
+                    trackID: trackID,
+                    learnDate: DateUtil.startOfDay(learnDate),
+                    stage: stage,
+                    dueDate: DateUtil.addingDays(stage.dayOffset, to: learnDate)
+                ))
+            }
+        }
+        return items
+    }
+
     /// 取某天到期的艾宾浩斯项（复习在前、新听在后），并排除已完成/已跳过/已掌握。
     static func itemsDue(on date: Date, planID: UUID?, context: ModelContext) -> [EbbinghausItem] {
         let key = DateUtil.key(date)

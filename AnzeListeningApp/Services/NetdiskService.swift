@@ -3,7 +3,7 @@ import OSLog
 
 // MARK: - 网盘数据模型（API 返回）
 
-struct NetdiskFile: Identifiable, Hashable {
+struct NetdiskFile: Identifiable, Hashable, Codable {
     let id: String          // fs_id 字符串
     let name: String
     let path: String
@@ -129,16 +129,33 @@ final class NetdiskService: ObservableObject {
                     )
                 }
                 // 文件夹在前，音频在后；各自按名称排序
-                return files.sorted { a, b in
+                let sorted = files.sorted { a, b in
                     if a.isDir != b.isDir { return a.isDir }
                     return a.name.localizedStandardCompare(b.name) == .orderedAscending
                 }
+                cacheList(sorted, for: path)
+                return sorted
             } catch {
                 failures.append("\(candidate.label) 网络错误：\(error.localizedDescription)")
                 continue
             }
         }
         throw NetdiskError.api(failures.isEmpty ? "目录读取失败" : failures.joined(separator: "；"))
+    }
+
+    // MARK: - 目录缓存（弱网也能看到上次内容）
+
+    private func cacheKey(for path: String) -> String { "netdisk.list.\(path)" }
+
+    private func cacheList(_ files: [NetdiskFile], for path: String) {
+        guard let data = try? JSONEncoder().encode(files) else { return }
+        UserDefaults.standard.set(data, forKey: cacheKey(for: path))
+    }
+
+    func cachedList(for path: String) -> [NetdiskFile] {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey(for: path)),
+              let files = try? JSONDecoder().decode([NetdiskFile].self, from: data) else { return [] }
+        return files
     }
 
     /// 拿下载链接。注意：返回的是跳转链接，不是直链；播放前需实测 AVPlayer 能否拉流。

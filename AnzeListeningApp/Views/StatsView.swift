@@ -4,6 +4,7 @@ import SwiftData
 struct StatsView: View {
     @EnvironmentObject var app: AppState
     @Query private var events: [PlayEvent]
+    @Query private var tracks: [Track]
 
     /// 近 7 天的时长（索引 0=6天前 … 6=今天）
     private var sevenDays: [(label: String, minutes: Int, isToday: Bool)] {
@@ -37,6 +38,16 @@ struct StatsView: View {
     private var uniqueTracks: Int { Set(events.map { $0.trackID }).count }
     private var maxMinutes: Int { max(sevenDays.map { $0.minutes }.max() ?? 1, 1) }
 
+    private var trackStats: [(title: String, count: Int, last: Date)] {
+        let grouped = Dictionary(grouping: events) { $0.trackID }
+        return grouped.compactMap { id, items in
+            guard let track = tracks.first(where: { $0.id == id }),
+                  let last = items.map({ $0.startAt }).max() else { return nil }
+            return (track.title, items.count, last)
+        }
+        .sorted { $0.last > $1.last }
+    }
+
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: Metrics.gap) {
@@ -46,6 +57,7 @@ struct StatsView: View {
                 statHero
                 chartCard
                 badgeRow
+                trackStatsCard
             }
             .padding(20)
             .frame(maxWidth: 680)
@@ -98,6 +110,28 @@ struct StatsView: View {
                     }
                 }
                 .frame(height: 130)
+            }
+        }
+    }
+
+    private var trackStatsCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                FitText(text: "每首听过几次", font: .system(size: 14, weight: .bold))
+                if trackStats.isEmpty {
+                    FitText(text: "听完一首后这里会记录下来", font: .system(size: 12), color: Palette.textSub)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                } else {
+                    ForEach(Array(trackStats.prefix(8).enumerated()), id: \.offset) { _, item in
+                        HStack(spacing: 8) {
+                            Image(systemName: "music.note").font(.system(size: 12)).foregroundStyle(Palette.mintDark)
+                            FitText(text: item.title, font: .system(size: 12, weight: .semibold), lines: 1)
+                            Spacer(minLength: 4)
+                            FitText(text: "\(item.count) 次", font: .system(size: 11, weight: .bold), color: Palette.primary)
+                            FitText(text: DateUtil.friendlyDate(item.last), font: .system(size: 10), color: Palette.textSub)
+                        }
+                    }
+                }
             }
         }
     }
