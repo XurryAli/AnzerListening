@@ -58,7 +58,7 @@ struct PlanView: View {
             BareIcon(symbol: "calendar.badge.plus", size: 42, color: Palette.primary)
             FitText(text: "还没有熏听计划", font: .system(size: 18, weight: .heavy))
             FitText(text: "创建计划 → 选音乐 → 手动编排或艾宾浩斯 → 完成。完成后今天的任务会自动出现在首页。",
-                    font: .system(size: 13), color: Palette.textSub, alignment: .center, lines: 4)
+                    font: .system(size: 13), color: Palette.textSub, lines: 4, alignment: .center)
             PrimaryButton(title: "创建计划", symbol: "plus.circle.fill") {
                 editingPlan = nil
                 showPlanEditor = true

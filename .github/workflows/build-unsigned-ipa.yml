@@ -54,6 +54,9 @@ jobs:
           echo "---- 可用 scheme ----"
           xcodebuild -list -project "$PROJ"
 
+      - name: 同步 Swift 文件到 Xcode 工程
+        run: python3 "$GITHUB_WORKSPACE/.github/sync_pbxproj.py" "$GITHUB_WORKSPACE"
+
       - name: 编译（关闭签名）
         run: |
           set -e

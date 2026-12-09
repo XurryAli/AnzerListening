@@ -294,7 +294,7 @@ final class AppState: ObservableObject {
     }
 
     func taskItems(dateKey: String, planID: UUID? = nil) -> [DailyTaskItem] {
-        guard let context else { return [] }
+        guard self.context != nil else { return [] }
         let all = allTaskItems().filter { $0.dateKey == dateKey }
         guard let planID else { return all }
         return all.filter { $0.planID == planID }
@@ -560,7 +560,7 @@ final class AppState: ObservableObject {
     func playToday(startingAt track: Track? = nil) async {
         let queue = todayQueue()
         guard let firstID = track?.id ?? queue.first,
-              let first = track(byID: firstID) else {
+              let first = self.track(byID: firstID) else {
             toast("今天的听单还是空的，去资源库加几首吧")
             return
         }

@@ -28,7 +28,7 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
         let rawName = realURL.lastPathComponent as NSString
         let ext = rawName.pathExtension
         let safeName = ext.isEmpty ? "audio" : "audio.\(ext)"
-        let placeholder = URL(string: "\(scheme)://host/\(safeName)")!
+        let placeholder = URL(string: "\(scheme)://host/\(safeName)")
             ?? URL(string: "\(scheme)://host/audio")!
         let asset = AVURLAsset(url: placeholder)
         let loader = StreamResourceLoader(url: realURL, headers: headers)
@@ -120,14 +120,15 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
         lock.unlock()
     }
 
-    /// MIME / 扩展名 → UTI
+    /// 扩展名 / MIME → UTI（直接用字符串，避免依赖 AVFileType 中并不存在的常量）
     private static func uti(for mime: String, fallbackURL: URL) -> String {
-        let ext = fallbackURL.pathExtension.lowercased()
-        switch ext {
-        case "m4a", "m4b", "aac": return AVFileType.m4a.rawValue
-        case "wav": return AVFileType.wav.rawValue
+        switch fallbackURL.pathExtension.lowercased() {
+        case "m4a", "m4b", "aac", "mp4": return "public.mpeg-4-audio"
+        case "wav": return "com.microsoft.waveform-audio"
         case "flac": return "org.xiph.flac"
-        default: return AVFileType.mp3.rawValue
+        case "aiff", "aif": return "public.aiff-audio"
+        case "caf": return "com.apple.coreaudio-format"
+        default: return "public.mp3"
         }
     }
 }

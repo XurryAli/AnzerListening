@@ -25,6 +25,10 @@
 		D01600000000000000000000 /* ResourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01600000000000000000000 /* ResourceView.swift */; };
 		D01700000000000000000000 /* StatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000000 /* StatsView.swift */; };
 		D01800000000000000000000 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01800000000000000000000 /* SettingsView.swift */; };
+		D01900000000000000000000 /* PreviewPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01900000000000000000000 /* PreviewPlayer.swift */; };
+		D02000000000000000000000 /* StreamResourceLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02000000000000000000000 /* StreamResourceLoader.swift */; };
+		D02100000000000000000000 /* PlaylistListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02100000000000000000000 /* PlaylistListView.swift */; };
+		D02200000000000000000000 /* PlanWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02200000000000000000000 /* PlanWizardView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -46,6 +50,10 @@
 		C01600000000000000000000 /* ResourceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceView.swift; sourceTree = "<group>"; };
 		C01700000000000000000000 /* StatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsView.swift; sourceTree = "<group>"; };
 		C01800000000000000000000 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		C01900000000000000000000 /* PreviewPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewPlayer.swift; sourceTree = "<group>"; };
+		C02000000000000000000000 /* StreamResourceLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamResourceLoader.swift; sourceTree = "<group>"; };
+		C02100000000000000000000 /* PlaylistListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistListView.swift; sourceTree = "<group>"; };
+		C02200000000000000000000 /* PlanWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanWizardView.swift; sourceTree = "<group>"; };
 		AD0000000000000000000001 /* AnzeListeningApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnzeListeningApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -96,9 +104,11 @@
 				C00500000000000000000000 /* Keychain.swift */,
 				C00600000000000000000000 /* BaiduAPI.swift */,
 				C00700000000000000000000 /* NetdiskService.swift */,
-				C00800000000000000000000 /* AudioEngine.swift */,
-			);
-			path = Services;
+			C00800000000000000000000 /* AudioEngine.swift */,
+			C01900000000000000000000 /* PreviewPlayer.swift */,
+			C02000000000000000000000 /* StreamResourceLoader.swift */,
+		);
+		path = Services;
 			sourceTree = "<group>";
 		};
 		B40000000000000000000001 /* DesignSystem */ = {
@@ -119,9 +129,11 @@
 				C01500000000000000000000 /* PlanEditView.swift */,
 				C01600000000000000000000 /* ResourceView.swift */,
 				C01700000000000000000000 /* StatsView.swift */,
-				C01800000000000000000000 /* SettingsView.swift */,
-			);
-			path = Views;
+			C01800000000000000000000 /* SettingsView.swift */,
+			C02100000000000000000000 /* PlaylistListView.swift */,
+			C02200000000000000000000 /* PlanWizardView.swift */,
+		);
+		path = Views;
 			sourceTree = "<group>";
 		};
 		B60000000000000000000001 /* Utilities */ = {
@@ -226,9 +238,13 @@
 				D01500000000000000000000 /* PlanEditView.swift in Sources */,
 				D01600000000000000000000 /* ResourceView.swift in Sources */,
 				D01700000000000000000000 /* StatsView.swift in Sources */,
-				D01800000000000000000000 /* SettingsView.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
+			D01800000000000000000000 /* SettingsView.swift in Sources */,
+			D01900000000000000000000 /* PreviewPlayer.swift in Sources */,
+			D02000000000000000000000 /* StreamResourceLoader.swift in Sources */,
+			D02100000000000000000000 /* PlaylistListView.swift in Sources */,
+			D02200000000000000000000 /* PlanWizardView.swift in Sources */,
+		);
+		runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 

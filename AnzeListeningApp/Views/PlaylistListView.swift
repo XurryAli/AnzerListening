@@ -71,7 +71,7 @@ struct PlaylistListView: View {
             BareIcon(symbol: "music.note.list", size: 44, color: Palette.sky)
             FitText(text: "还没有听单", font: .system(size: 19, weight: .heavy))
             FitText(text: "听单和计划是两套独立体系。建一个听单，把常听的音频放进去。",
-                    font: .system(size: 13), color: Palette.textSub, alignment: .center, lines: 3)
+                    font: .system(size: 13), color: Palette.textSub, lines: 3, alignment: .center)
             PrimaryButton(title: "创建第一个听单", symbol: "plus.circle.fill") { showCreate = true }
                 .padding(.horizontal, 50)
             Spacer()

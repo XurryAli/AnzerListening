@@ -203,7 +203,7 @@ struct HomeView: View {
             BareIcon(symbol: "sparkles", size: 34, color: Palette.primary)
             FitText(text: "今天还没有任务", font: .system(size: 15, weight: .bold))
             FitText(text: "去「我的计划」创建计划，今天的内容会自动出现在这里",
-                    font: .system(size: 12), color: Palette.textSub, alignment: .center, lines: 2)
+                    font: .system(size: 12), color: Palette.textSub, lines: 2, alignment: .center)
             Button { app.selectedTab = .plan } label: {
                 FitText(text: "去创建计划", font: .system(size: 12, weight: .bold), color: .white)
                     .padding(.horizontal, 18).padding(.vertical, 9)
