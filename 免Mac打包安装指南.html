@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>安泽听力宝 · 免 Mac 打包安装指南</title>
+<style>
+  :root{--ink:#1f2430;--ink2:#5a6273;--line:#e5e8ef;--bg:#f6f7fb;--card:#fff;--blue:#3b6fe0;--blue-l:#eef3ff;--green:#12907c;--green-l:#e7f7f3;--orange:#e8792b;--orange-l:#fff2e8;--red:#d64545;--red-l:#fdecec;--purple:#7a5bd6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.75;font-size:15px}
+  .wrap{max-width:920px;margin:0 auto;padding:32px 22px 80px}
+  header{background:linear-gradient(135deg,#3b6fe0,#6a52d6);color:#fff;border-radius:20px;padding:34px 30px;box-shadow:0 12px 30px rgba(59,111,224,.25)}
+  header .kicker{font-size:13px;opacity:.9;font-weight:700;letter-spacing:.5px}
+  header h1{margin:8px 0 6px;font-size:29px}
+  header .meta{font-size:13px;opacity:.92}
+  h2{font-size:21px;margin:38px 0 14px;padding-left:13px;border-left:5px solid var(--blue)}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:9px 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin:14px 0;box-shadow:0 2px 10px rgba(30,40,80,.04)}
+  .box{border-radius:14px;padding:16px 20px;margin:14px 0;border:1px solid}
+  .box .t{font-weight:800;margin-bottom:6px;font-size:15px}
+  .box.ok{background:var(--green-l);border-color:#b9e6db;color:#0c6b5c}
+  .box.warn{background:var(--orange-l);border-color:#ffd6b8;color:#a9531a}
+  .box.info{background:var(--blue-l);border-color:#c9d9ff;color:#284fae}
+  .box.danger{background:var(--red-l);border-color:#f4c2c2;color:#a52f2f}
+  table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;margin:14px 0;font-size:14px}
+  th,td{padding:11px 13px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#f0f3fa;font-weight:800;color:var(--ink)}
+  tr:last-child td{border-bottom:none}
+  code{background:#eef1f7;color:#b3306b;padding:2px 7px;border-radius:6px;font-size:13px;font-family:Consolas,Monaco,monospace;word-break:break-all}
+  pre{background:#1e2430;color:#d7e0f0;border-radius:12px;padding:16px 18px;overflow-x:auto;font-size:12.5px;line-height:1.65}
+  pre code{background:none;color:inherit;padding:0}
+  .step{display:flex;gap:14px;margin:16px 0;align-items:flex-start}
+  .step .n{flex:0 0 34px;height:34px;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px}
+  .step .c{flex:1;background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .step .c b{display:block;font-size:16px;margin-bottom:6px}
+  .tag{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:800;vertical-align:middle}
+  .t-free{background:var(--green-l);color:var(--green)}
+  .t-pay{background:var(--red-l);color:var(--red)}
+  .t-opt{background:#eef0f4;color:var(--ink2)}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0}
+  .flow span{background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 13px;font-size:13px;font-weight:700}
+  .flow .ar{background:none;border:none;padding:0;color:var(--blue);font-size:18px}
+  .flow .hi{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .k{background:var(--orange-l);color:#a9531a;font-weight:800}
+  ul,ol{margin:8px 0;padding-left:22px}
+  li{margin:5px 0}
+  .small{font-size:13px;color:var(--ink2)}
+  .foot{text-align:center;color:var(--ink2);font-size:12px;margin-top:50px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:680px){.two{grid-template-columns:1fr}header h1{font-size:23px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">安泽听力宝 · v1 测试分发</div>
+  <h1>免 Mac 打包安装指南</h1>
+  <div class="meta">目标：无 Mac、无付费开发者账号，把 App 装到自己的 iPhone / iPad 上测试　｜　2026-12-09</div>
+</header>
+
+<div class="box danger">
+  <div class="t">先把结论说清楚</div>
+  <p style="margin:4px 0"><strong>我无法在这台 Windows 机器上直接产出 IPA 安装包。</strong>苹果的硬性规则：iOS App 的编译必须在 macOS + Xcode 上完成，Windows / Linux 都无法生成可安装的 iOS 包——这不是工具问题，是系统限制。</p>
+  <p style="margin:4px 0"><strong>但你有两条路可以拿到能装进自己手机的测试包：</strong>我核实了 2026 年最新的规则，其中「云编译 + 免费自签」这条路<strong>完全免费、不需要 Mac、不需要付费开发者账号</strong>，我已经把所需的全部文件和工作流都准备好了，你只需按本指南点几下。</p>
+</div>
+
+<h2>一、两条路，先看清楚取舍</h2>
+<table>
+  <thead><tr><th>方案</th><th>成本</th><th>有效期</th><th>关键限制</th><th>适合</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>A. 云编译 + 免费自签</strong><br><span class="tag t-free">推荐先试</span></td>
+      <td><span class="k">￥0</span><br>免费 Apple ID 即可</td>
+      <td><strong>7 天</strong>到期重签<br>（重签数据不丢）</td>
+      <td>最多 3 台设备 / 每台 3 个 App；不能上 TestFlight；不能用推送/iCloud 等付费能力（本项目都不用）</td>
+      <td>现在就要测试、先验证好不好用</td>
+    </tr>
+    <tr>
+      <td><strong>B. 付费账号 + TestFlight</strong><br><span class="tag t-pay">成熟后</span></td>
+      <td>$99/年（约 ￥700）</td>
+      <td>构建 90 天有效<br>安装后不因签名过期</td>
+      <td>需付费会员；每次更新可能要 Beta 审核；仍需云 Mac 或 CI 编译</td>
+      <td>孩子每天用、要稳定长期分发</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="box ok">
+  <div class="t">一个重要好消息（针对你的 App）</div>
+  你的 App 只用到<strong>后台音频（Background Modes → Audio）</strong>和本地网络——这两项在免费账号下<strong>都可用</strong>（Apple 官方能力表明确列出）。你没用推送、iCloud、App Groups 这些付费能力。所以免费自签后，熏听的核心功能（后台播放、锁屏播放、倍速、AB 复读）都能正常工作。
+</div>
+
+<div class="box warn">
+  <div class="t">关于"7 天过期"的真实体验</div>
+  免费签名 7 天后 App 会打不开，需要连电脑重签一次（约 1 分钟，应用数据不会丢）。如果嫌每周操作烦：方案 A 里的 <strong>AltStore 可以在同一 Wi-Fi 下自动续签</strong>，基本无感；或直接用方案 B 一劳永逸。
+</div>
+
+<h2>二、方案 A 全流程（免费）</h2>
+<div class="flow">
+  <span>Windows 上填写百度凭证</span><span class="ar">→</span>
+  <span>传到 GitHub 私有仓库</span><span class="ar">→</span>
+  <span class="hi">云端自动编译 IPA</span><span class="ar">→</span>
+  <span>下载 IPA</span><span class="ar">→</span>
+  <span>本机免费自签安装</span><span class="ar">→</span>
+  <span>7 天后续签</span>
+</div>
+
+<div class="step"><div class="n">1</div><div class="c">
+<b>注册 GitHub 账号（免费）</b>
+<p>到 <code>github.com</code> 注册。GitHub 提供<strong>免费的 macOS 云机器</strong>，我们的编译任务就在那上面跑，你不用碰 Mac。</p>
+</div></div>
+
+<div class="step"><div class="n">2</div><div class="c">
+<b>把百度凭证填进源码</b>
+<p>用记事本打开 <code>AnzeListeningApp/Services/BaiduAPI.swift</code>，把顶部三个占位符换成你的真实值：</p>
+<pre><code>static let appKey = "你的 AppKey"      // 字母数字混合
+static let appID  = "你的 AppID"       // 纯数字
+static let secretKey = "你的 SecretKey"</code></pre>
+<p class="small">⚠️ SecretKey 相当于密码。<strong>仓库一定要建成私有（Private）</strong>，不要选 Public，否则任何人都能看到你的凭证。</p>
+</div></div>
+
+<div class="step"><div class="n">3</div><div class="c">
+<b>创建私有仓库并上传整个项目</b>
+<p>在 GitHub 点 <code>New repository</code> → 名称随意（如 <code>anze-listening</code>）→ <strong>务必选 Private</strong> → Create。</p>
+<p>然后把本项目 <code>AnzeListeningApp</code> 文件夹里的<strong>全部内容</strong>上传进去（含 <code>.github</code> 隐藏目录、<code>AnzeListeningApp.xcodeproj</code>、<code>AnzeListeningApp</code> 源码目录、<code>README.md</code>）。网页上传可以直接把文件夹拖进仓库页面；注意 <code>.github</code> 是隐藏文件夹，网页拖拽可能被忽略，建议用 Git 命令或 GitHub Desktop。</p>
+<p class="small">已经写好的工作流在 <code>.github/workflows/build-unsigned-ipa.yml</code>，上传后它会自动生效。</p>
+</div></div>
+
+<div class="step"><div class="n">4</div><div class="c">
+<b>触发云端编译</b>
+<p>代码推上去后，工作流会自动开始编译（也可在仓库 <code>Actions</code> 页手动点 <code>Run workflow</code>）。约 3–8 分钟。</p>
+<p>跑完后进入那次任务页面，拉到最底部 <code>Artifacts</code> → 下载 <strong>AnzeListeningApp-unsigned-IPA</strong>（是个 zip）。解压后得到 <code>AnzeListeningApp-unsigned.ipa</code>。</p>
+<div class="box info" style="margin:10px 0 0"><div class="t">如果编译失败</div>点开失败的 job，看红色报错日志。最常见是 Xcode 版本差异导致 Swift 语法微调——把报错原文发给我，我帮你改。</div>
+</div></div>
+
+<div class="step"><div class="n">5</div><div class="c">
+<b>在本机用免费 Apple ID 自签安装（二选一）</b>
+<p>IPA 还不能直接用，必须签名。两个免费工具，推荐第一个：</p>
+<div class="two">
+  <div class="card" style="margin:0">
+    <h3 style="margin-top:0">🥇 AltStore（推荐）</h3>
+    <p class="small">装一次后，同 Wi-Fi 下<strong>自动续签</strong>，最省心。</p>
+    <ol class="small">
+      <li>Windows 装 iTunes（Apple 官网版）+ iCloud for Windows</li>
+      <li>下载 AltServer（<code>altstore.io</code>），运行后右下角托盘出现图标</li>
+      <li>iPhone 数据线连电脑，点"信任此电脑"</li>
+      <li>托盘图标 → Install AltStore → 选你的设备 → 填 Apple ID 和密码</li>
+      <li>手机上打开 AltStore → My Apps → 点「+」→ 选刚下载的 IPA → 安装</li>
+    </ol>
+  </div>
+  <div class="card" style="margin:0">
+    <h3 style="margin-top:0">🥈 Sideloadly（更简单）</h3>
+    <p class="small">步骤最少，但每周要手动重签一次。</p>
+    <ol class="small">
+      <li>Windows 装 iTunes + 下载 Sideloadly（<code>sideloadly.io</code>）</li>
+      <li>手机数据线连电脑，点"信任此电脑"</li>
+      <li>打开 Sideloadly，把 IPA 拖进去</li>
+      <li>填 Apple ID 和密码 → 点 <code>Start</code></li>
+      <li>等待完成，手机上出现"安泽听力宝"图标</li>
+    </ol>
+  </div>
+</div>
+<p class="small" style="margin-top:10px">💡 <strong>建议单独注册一个 Apple ID 专门用来签名</strong>，不要用自己的主力账号。若账号开了两步验证，需在 <code>appleid.apple.com</code> 生成一个"App 专用密码"填进去（不是日常登录密码）。</p>
+</div></div>
+
+<div class="step"><div class="n">6</div><div class="c">
+<b>在手机上信任开发者</b>
+<p>首次打开 App 会提示"不受信任的开发者"。到 <strong>设置 → 通用 → VPN 与设备管理</strong> → 点你的 Apple ID → 点"信任"。此时手机需联网。之后就能正常打开了。</p>
+<p class="small">另外 iOS 16+ 需先开"开发者模式"：设置 → 隐私与安全性 → 开发者模式 → 打开并重启。</p>
+</div></div>
+
+<div class="step"><div class="n">7</div><div class="c">
+<b>配置百度网盘授权回调（关键，别漏）</b>
+<p>进入百度网盘开放平台 → 你的应用「安泽听力宝」→ <strong>安全设置</strong> → 在「添加 OAuth 授权回调页地址」处<strong>单独添加</strong>：</p>
+<pre><code>http://localhost:8080/callback</code></pre>
+<p class="small">只填全局框会报 <code>unknown client id</code>。保存后等 1–2 分钟生效。然后 App 里 → 资源 Tab → 连接百度网盘 → 同意授权即可。</p>
+</div></div>
+
+<div class="step"><div class="n">8</div><div class="c">
+<b>7 天后续签</b>
+<p><strong>AltStore</strong>：AltServer 在电脑上运行且和手机同 Wi-Fi 时会自动续签，几乎无感。<br>
+<strong>Sideloadly</strong>：7 天后连上电脑，重新打开 Sideloadly → 选同一个 IPA → 再点一次 <code>Start</code>。应用数据不会丢，播放进度、听单、统计都还在。</p>
+</div></div>
+
+<h2>三、常见疑问</h2>
+<table>
+  <thead><tr><th>问题</th><th>回答</th></tr></thead>
+  <tbody>
+    <tr><td>云编译要钱吗？</td><td>免费。GitHub 私有仓库每月有 2000 分钟免费 Actions 额度，我们一次编译几分钟，够用很久。</td></tr>
+    <tr><td>IPA 里的百度凭证安全吗？</td><td>前提是仓库设为 <strong>Private</strong>。若担心，可把凭证留空后告诉我，我改成从 GitHub Secrets 注入（源码里就不出现密钥）。</td></tr>
+    <tr><td>免费签名功能会缺失吗？</td><td>本项目不依赖任何付费能力，功能完整。唯一区别是 7 天有效期。签约工具可能会剥离用不到的权限，不影响使用。</td></tr>
+    <tr><td>iPad 也能装吗？</td><td>能。IPA 是 iPhone/iPad 通用包。免费账号最多注册 3 台设备，iPhone + iPad 共占 2 个名额。</td></tr>
+    <tr><td>一定要数据线吗？</td><td>首次安装和续签通常需要（AltStore 配好后可 Wi-Fi 续签）。Sideloadly 后续可切 Wi-Fi 安装。</td></tr>
+    <tr><td>以后想稳定长期用怎么办？</td><td>注册 $99 付费开发者账号，改用 TestFlight。到时告诉我，我把工作流改成自动上传 TestFlight 版本。</td></tr>
+  </tbody>
+</table>
+
+<h2>四、我建议你现在这样做</h2>
+<div class="box ok">
+  <div class="t">最短路径</div>
+  <ol style="margin:6px 0 0">
+    <li>先按上面步骤 1–7 走一遍，用 <strong>AltStore</strong> 装到自己的 iPhone 上。</li>
+    <li>实测三件事：<strong>后台播放锁屏后是否继续</strong>、<strong>百度授权是否通</strong>、<strong>艾宾浩斯计划显示是否正确</strong>。</li>
+    <li>把任何报错或体验问题发给我，我改代码后你只需重新推一次，云端自动出新包。</li>
+    <li>孩子用一两周确认稳定了，再考虑花 $99 上 TestFlight。</li>
+  </ol>
+</div>
+
+<div class="foot">安泽听力宝 · 免 Mac 打包安装指南 v1 · 2026-12-09 · 规则依据 Apple 官方能力表与 2026 年实测资料</div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,367 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		D00100000000000000000000 /* AnzeListeningAppApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00100000000000000000000 /* AnzeListeningAppApp.swift */; };
+		D00200000000000000000000 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00200000000000000000000 /* AppState.swift */; };
+		D00300000000000000000000 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00300000000000000000000 /* Models.swift */; };
+		D00400000000000000000000 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00400000000000000000000 /* DesignSystem.swift */; };
+		D00500000000000000000000 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00500000000000000000000 /* Keychain.swift */; };
+		D00600000000000000000000 /* BaiduAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00600000000000000000000 /* BaiduAPI.swift */; };
+		D00700000000000000000000 /* NetdiskService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00700000000000000000000 /* NetdiskService.swift */; };
+		D00800000000000000000000 /* AudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00800000000000000000000 /* AudioEngine.swift */; };
+		D00900000000000000000000 /* DateUtil.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00900000000000000000000 /* DateUtil.swift */; };
+		D01000000000000000000000 /* PlanEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01000000000000000000000 /* PlanEngine.swift */; };
+		D01100000000000000000000 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01100000000000000000000 /* ContentView.swift */; };
+		D01200000000000000000000 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01200000000000000000000 /* HomeView.swift */; };
+		D01300000000000000000000 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01300000000000000000000 /* PlayerView.swift */; };
+		D01400000000000000000000 /* PlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01400000000000000000000 /* PlanView.swift */; };
+		D01500000000000000000000 /* PlanEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01500000000000000000000 /* PlanEditView.swift */; };
+		D01600000000000000000000 /* ResourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01600000000000000000000 /* ResourceView.swift */; };
+		D01700000000000000000000 /* StatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000000 /* StatsView.swift */; };
+		D01800000000000000000000 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01800000000000000000000 /* SettingsView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		C00100000000000000000000 /* AnzeListeningAppApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningAppApp.swift; sourceTree = "<group>"; };
+		C00200000000000000000000 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		C00300000000000000000000 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		C00400000000000000000000 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
+		C00500000000000000000000 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
+		C00600000000000000000000 /* BaiduAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaiduAPI.swift; sourceTree = "<group>"; };
+		C00700000000000000000000 /* NetdiskService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetdiskService.swift; sourceTree = "<group>"; };
+		C00800000000000000000000 /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEngine.swift; sourceTree = "<group>"; };
+		C00900000000000000000000 /* DateUtil.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DateUtil.swift; sourceTree = "<group>"; };
+		C01000000000000000000000 /* PlanEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanEngine.swift; sourceTree = "<group>"; };
+		C01100000000000000000000 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		C01200000000000000000000 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		C01300000000000000000000 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
+		C01400000000000000000000 /* PlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanView.swift; sourceTree = "<group>"; };
+		C01500000000000000000000 /* PlanEditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanEditView.swift; sourceTree = "<group>"; };
+		C01600000000000000000000 /* ResourceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceView.swift; sourceTree = "<group>"; };
+		C01700000000000000000000 /* StatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsView.swift; sourceTree = "<group>"; };
+		C01800000000000000000000 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		AD0000000000000000000001 /* AnzeListeningApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnzeListeningApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AF0000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B00000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000001 /* AnzeListeningApp */,
+				B70000000000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		B10000000000000000000001 /* AnzeListeningApp */ = {
+			isa = PBXGroup;
+			children = (
+				C00100000000000000000000 /* AnzeListeningAppApp.swift */,
+				C00200000000000000000000 /* AppState.swift */,
+				B20000000000000000000001 /* Models */,
+				B40000000000000000000001 /* DesignSystem */,
+				B30000000000000000000001 /* Services */,
+				B60000000000000000000001 /* Utilities */,
+				B50000000000000000000001 /* Views */,
+			);
+			path = AnzeListeningApp;
+			sourceTree = "<group>";
+		};
+		B20000000000000000000001 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				C00300000000000000000000 /* Models.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		B30000000000000000000001 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				C00500000000000000000000 /* Keychain.swift */,
+				C00600000000000000000000 /* BaiduAPI.swift */,
+				C00700000000000000000000 /* NetdiskService.swift */,
+				C00800000000000000000000 /* AudioEngine.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		B40000000000000000000001 /* DesignSystem */ = {
+			isa = PBXGroup;
+			children = (
+				C00400000000000000000000 /* DesignSystem.swift */,
+			);
+			path = DesignSystem;
+			sourceTree = "<group>";
+		};
+		B50000000000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				C01100000000000000000000 /* ContentView.swift */,
+				C01200000000000000000000 /* HomeView.swift */,
+				C01300000000000000000000 /* PlayerView.swift */,
+				C01400000000000000000000 /* PlanView.swift */,
+				C01500000000000000000000 /* PlanEditView.swift */,
+				C01600000000000000000000 /* ResourceView.swift */,
+				C01700000000000000000000 /* StatsView.swift */,
+				C01800000000000000000000 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		B60000000000000000000001 /* Utilities */ = {
+			isa = PBXGroup;
+			children = (
+				C00900000000000000000000 /* DateUtil.swift */,
+				C01000000000000000000000 /* PlanEngine.swift */,
+			);
+			path = Utilities;
+			sourceTree = "<group>";
+		};
+		B70000000000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AD0000000000000000000001 /* AnzeListeningApp.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AC0000000000000000000001 /* AnzeListeningApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E10000000000000000000001 /* Build configuration list for PBXNativeTarget "AnzeListeningApp" */;
+			buildPhases = (
+				AE0000000000000000000001 /* Sources */,
+				AF0000000000000000000001 /* Frameworks */,
+				B80000000000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AnzeListeningApp;
+			productName = AnzeListeningApp;
+			productReference = AD0000000000000000000001 /* AnzeListeningApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AB0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					AC0000000000000000000001 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = E00000000000000000000001 /* Build configuration list for PBXProject "AnzeListeningApp" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = B00000000000000000000001;
+			productRefGroup = B70000000000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AC0000000000000000000001 /* AnzeListeningApp */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B80000000000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AE0000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D00100000000000000000000 /* AnzeListeningAppApp.swift in Sources */,
+				D00200000000000000000000 /* AppState.swift in Sources */,
+				D00300000000000000000000 /* Models.swift in Sources */,
+				D00400000000000000000000 /* DesignSystem.swift in Sources */,
+				D00500000000000000000000 /* Keychain.swift in Sources */,
+				D00600000000000000000000 /* BaiduAPI.swift in Sources */,
+				D00700000000000000000000 /* NetdiskService.swift in Sources */,
+				D00800000000000000000000 /* AudioEngine.swift in Sources */,
+				D00900000000000000000000 /* DateUtil.swift in Sources */,
+				D01000000000000000000000 /* PlanEngine.swift in Sources */,
+				D01100000000000000000000 /* ContentView.swift in Sources */,
+				D01200000000000000000000 /* HomeView.swift in Sources */,
+				D01300000000000000000000 /* PlayerView.swift in Sources */,
+				D01400000000000000000000 /* PlanView.swift in Sources */,
+				D01500000000000000000000 /* PlanEditView.swift in Sources */,
+				D01600000000000000000000 /* ResourceView.swift in Sources */,
+				D01700000000000000000000 /* StatsView.swift in Sources */,
+				D01800000000000000000000 /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		E20000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		E30000000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		E40000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_ASSET_PATHS = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_CFBundleDisplayName = "安泽听力宝";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_UIBackgroundModes = audio;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anze.listening;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E50000000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_ASSET_PATHS = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_CFBundleDisplayName = "安泽听力宝";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_UIBackgroundModes = audio;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.anze.listening;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		E00000000000000000000001 /* Build configuration list for PBXProject "AnzeListeningApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E20000000000000000000001 /* Debug */,
+				E30000000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E10000000000000000000001 /* Build configuration list for PBXNativeTarget "AnzeListeningApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E40000000000000000000001 /* Debug */,
+				E50000000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AB0000000000000000000001 /* Project object */;
+}

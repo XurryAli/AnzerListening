@@ -1,0 +1,280 @@
+import SwiftUI
+
+// MARK: - 色板（与 UI 设计方案一一对应）
+
+enum Palette {
+    static let appBg        = Color(hex: "FFFBF5")  // 暖奶油底
+    static let surface      = Color.white
+    static let primary      = Color(hex: "FF6B4A")  // 珊瑚橙 · 主操作
+    static let primaryDark  = Color(hex: "E85436")
+    static let primaryLight = Color(hex: "FFE8E1")
+    static let mint         = Color(hex: "3EC9B8")  // 薄荷绿 · 复习/完成
+    static let mintDark     = Color(hex: "0F8C7D")
+    static let mintLight    = Color(hex: "E2F8F4")
+    static let sky          = Color(hex: "5AA9E6")  // 天空蓝 · 资源
+    static let skyLight     = Color(hex: "E5F2FD")
+    static let sun          = Color(hex: "FFC93C")  // 阳光黄 · 进度
+    static let sunLight     = Color(hex: "FFF4D6")
+    static let purple       = Color(hex: "A78BFA")  // 薰衣草紫 · 统计/家长
+    static let purpleLight  = Color(hex: "F0EBFF")
+    static let text         = Color(hex: "2C3E50")
+    static let textSub      = Color(hex: "7A8899")
+    static let line         = Color(hex: "F0E6D8")
+}
+
+// MARK: - 尺寸常量
+
+enum Metrics {
+    static let radiusCard: CGFloat = 20
+    static let radiusInner: CGFloat = 14
+    static let radiusPill: CGFloat = 999
+    static let gap: CGFloat = 12
+    static let gapSmall: CGFloat = 8
+    static let padCard: CGFloat = 16
+    static let minTap: CGFloat = 44          // Apple HIG 最小点击区
+    static let heroPlay: CGFloat = 84        // 首页大播放键
+    static let playerPlay: CGFloat = 78      // 播放页主播放键
+    static let iconSlot: CGFloat = 34        // 图标容器固定尺寸，防挤占
+
+    /// 内容最大宽度：iPhone 全宽；iPad 上限制，避免文字被拉散。
+    static func contentWidth(isPad: Bool) -> CGFloat? { isPad ? 720 : nil }
+}
+
+// MARK: - Color hex 初始化
+
+extension Color {
+    init(hex: String) {
+        let raw = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var value: UInt64 = 0
+        Scanner(string: raw).scanHexInt64(&value)
+        let a, r, g, b: UInt64
+        switch raw.count {
+        case 3:
+            a = 255
+            r = ((value >> 8) & 0xF) * 17
+            g = ((value >> 4) & 0xF) * 17
+            b = (value & 0xF) * 17
+        case 6:
+            a = 255
+            r = (value >> 16) & 0xFF
+            g = (value >> 8) & 0xFF
+            b = value & 0xFF
+        case 8:
+            a = (value >> 24) & 0xFF
+            r = (value >> 16) & 0xFF
+            g = (value >> 8) & 0xFF
+            b = value & 0xFF
+        default:
+            a = 255; r = 0; g = 0; b = 0
+        }
+        self.init(.sRGB,
+                  red: Double(r) / 255,
+                  green: Double(g) / 255,
+                  blue: Double(b) / 255,
+                  opacity: Double(a) / 255)
+    }
+}
+
+// MARK: - 防挤占文本
+//
+// 关键：所有可能过长的文字统一走这里。
+// - lineLimit 限制行数
+// - minimumScaleFactor 允许字号温和缩小而不是挤压换行
+// - truncationMode 保证尾部省略
+// - 数字用 monospacedDigit 防止跳动
+
+struct FitText: View {
+    let text: String
+    var font: Font = .system(size: 14, weight: .regular)
+    var color: Color = Palette.text
+    var lines: Int = 1
+    var minScale: CGFloat = 0.85
+    var alignment: TextAlignment = .leading
+    var monospaced: Bool = false
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(lines)
+            .minimumScaleFactor(minScale)
+            .truncationMode(.tail)
+            .multilineTextAlignment(alignment)
+            .if(monospaced) { $0.monospacedDigit() }
+    }
+}
+
+// MARK: - 图标容器
+//
+// 全部使用 SF Symbols：系统内置矢量、天然扁平、无需打包任何图片资源。
+// 固定 frame 防止图标被相邻文字挤压变形。
+
+struct IconSlot: View {
+    let symbol: String
+    var size: CGFloat = 18
+    var slot: CGFloat = Metrics.iconSlot
+    var foreground: Color = Palette.text
+    var background: Color = Palette.skyLight
+    var weight: Font.Weight = .medium
+
+    /// 显式 init：参数顺序与调用方一致（symbol → foreground → background → size → slot → weight）
+    init(symbol: String,
+         foreground: Color = Palette.text,
+         background: Color = Palette.skyLight,
+         size: CGFloat = 18,
+         slot: CGFloat = Metrics.iconSlot,
+         weight: Font.Weight = .medium) {
+        self.symbol = symbol
+        self.size = size
+        self.slot = slot
+        self.foreground = foreground
+        self.background = background
+        self.weight = weight
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(background)
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: weight))
+                .foregroundStyle(foreground)
+                .imageScale(.medium)
+        }
+        .frame(width: slot, height: slot)
+        .fixedSize()                      // 关键：不允许被压缩
+        .accessibilityHidden(true)
+    }
+}
+
+/// 无底色的纯图标（用于 Tab / 工具条），同样固定尺寸。
+struct BareIcon: View {
+    let symbol: String
+    var size: CGFloat = 22
+    var color: Color = Palette.text
+    var weight: Font.Weight = .medium
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size, weight: weight))
+            .foregroundStyle(color)
+            .imageScale(.medium)
+            .frame(width: max(size + 6, 28), height: max(size + 6, 28)) // 固定占位，防挤占
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 卡片容器
+
+struct Card<Content: View>: View {
+    var padding: CGFloat = Metrics.padCard
+    var background: Color = Palette.surface
+    var radius: CGFloat = Metrics.radiusCard
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content
+            .padding(padding)
+            .background(background)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
+    }
+}
+
+// MARK: - 状态标签胶囊（新听 / 复习 / 已下载）
+
+enum TagKind {
+    case new, review, done, download
+
+    var text: String {
+        switch self {
+        case .new: return "新听"
+        case .review: return "复习"
+        case .done: return "已听完"
+        case .download: return "已下载"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .new: return "sparkles"
+        case .review: return "arrow.triangle.2.circlepath"
+        case .done: return "checkmark"
+        case .download: return "arrow.down.circle.fill"
+        }
+    }
+    var fg: Color {
+        switch self {
+        case .new: return Palette.primaryDark
+        case .review: return Palette.mintDark
+        case .done: return Palette.mintDark
+        case .download: return Palette.mintDark
+        }
+    }
+    var bg: Color {
+        switch self {
+        case .new: return Palette.primaryLight
+        case .review, .done, .download: return Palette.mintLight
+        }
+    }
+}
+
+struct StateTag: View {
+    let kind: TagKind
+    var suffix: String = ""
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: kind.symbol)
+                .font(.system(size: 9, weight: .bold))
+            FitText(text: kind.text + suffix, font: .system(size: 10, weight: .bold),
+                    color: kind.fg, lines: 1, minScale: 0.9)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(kind.bg)
+        .clipShape(Capsule())
+        .fixedSize(horizontal: true, vertical: false) // 标签不被压缩
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - 主操作按钮
+
+struct PrimaryButton: View {
+    let title: String
+    var symbol: String? = nil
+    var color: Color = Palette.primary
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                FitText(text: title, font: .system(size: 15, weight: .bold),
+                        color: .white, lines: 1, minScale: 0.9)
+            }
+            .frame(maxWidth: .infinity, minHeight: Metrics.minTap)
+            .background(color)
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusInner, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - View 条件修饰辅助
+
+extension View {
+    @ViewBuilder
+    func `if`<Transform: View>(_ condition: Bool, transform: (Self) -> Transform) -> some View {
+        if condition { transform(self) } else { self }
+    }
+
+    /// 长内容统一加 ScrollView，避免文字被强行压缩到一屏。
+    func scrollable() -> some View {
+        ScrollView(.vertical, showsIndicators: false) { self }
+    }
+}
