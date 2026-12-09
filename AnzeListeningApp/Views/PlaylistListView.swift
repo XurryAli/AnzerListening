@@ -90,17 +90,10 @@ struct PlaylistListView: View {
                         font: .system(size: 11), color: Palette.textSub, lines: 1)
             }
             Spacer(minLength: 4)
-            Button { newPlaylistName = ""; showCreate = true } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus").font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                    FitText(text: "新建听单", font: .system(size: 12, weight: .bold), color: .white, lines: 1)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(Palette.primary)
-                .clipShape(Capsule())
+            ActionPill(title: "新建听单", symbol: "plus", style: .filled) {
+                newPlaylistName = ""
+                showCreate = true
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -127,14 +120,14 @@ struct PlaylistListView: View {
         let sorting = sortingPlaylistID == playlist.id
 
         return VStack(spacing: 0) {
-            // 名称 / 全部播放 / 更多 —— 都在卡片内
+            // ① 标题行：图标 + 名称 + 数量
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Palette.primary)
+                        .fill(Palette.iconTile)          // #E7F1FB
                     Image(systemName: "music.note.list")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Palette.skyDark)
                 }
                 .frame(width: 38, height: 38)
 
@@ -144,23 +137,29 @@ struct PlaylistListView: View {
                             font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
                 Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
 
-                Button {
+            // ② 操作行：播放全部 / 添加音频 / 更多 —— **全部并排一行、无底色**，
+            //    文字与图标统一用主题色（深色模式下自动提亮），不再一片橙色色块。
+            HStack(spacing: 16) {
+                ActionPill(title: "播放全部", symbol: "play.fill", style: .plain,
+                           enabled: !tracks.isEmpty) {
                     playAfterDismiss { await app.playPlaylist(playlist) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                        FitText(text: "播放全部", font: .system(size: 11.5, weight: .bold), color: .white, lines: 1)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Palette.primary)
-                    .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .disabled(tracks.isEmpty)
-                .opacity(tracks.isEmpty ? 0.5 : 1)
+
+                ActionPill(title: "添加音频", symbol: "plus", style: .plain) {
+                    pickerTargetID = playlist.id
+                }
+
+                if sorting {
+                    ActionPill(title: "完成", symbol: "checkmark", style: .plain) {
+                        sortingPlaylistID = nil
+                    }
+                }
+
+                Spacer(minLength: 0)
 
                 Menu {
                     Button { newPlaylistName = playlist.name; renamingPlaylist = playlist } label: {
@@ -178,48 +177,16 @@ struct PlaylistListView: View {
                         Label("删除听单", systemImage: "trash")
                     }
                 } label: {
-                    ZStack {
-                        Circle().fill(Palette.primary)
-                        Image(systemName: sorting ? "checkmark" : "ellipsis")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 32, height: 32)
+                    Image(systemName: sorting ? "checkmark.circle" : "ellipsis")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Palette.primary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .accessibilityLabel("更多操作")
             }
             .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-
-            // 添加音频（卡片内，与首页按钮同色同字色：白）
-            HStack(spacing: 8) {
-                Button { pickerTargetID = playlist.id } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                        FitText(text: "添加音频", font: .system(size: 12, weight: .bold), color: .white, lines: 1)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Palette.primary)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-
-                if sorting {
-                    Button { sortingPlaylistID = nil } label: {
-                        FitText(text: "完成", font: .system(size: 12, weight: .bold), color: .white, lines: 1)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(Palette.mint)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
+            .padding(.top, 2)
             .padding(.bottom, 10)
 
             Divider().background(Palette.line).padding(.horizontal, 12)
@@ -260,10 +227,10 @@ struct PlaylistListView: View {
                 .frame(width: 18)
 
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.mintLight)
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.iconTile)
                 Image(systemName: "music.note")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Palette.mintDark)
+                    .foregroundStyle(Palette.skyDark)
             }
             .frame(width: 36, height: 36)
 
@@ -321,13 +288,11 @@ struct PlaylistListView: View {
 
     private func sortButton(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            ZStack {
-                Circle().fill(enabled ? Palette.primary : Palette.line)
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 26, height: 26)
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(enabled ? Palette.primary : Palette.textSub.opacity(0.35))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -378,7 +343,7 @@ struct PlaylistListView: View {
                             }
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: "music.note").foregroundStyle(Palette.mintDark)
+                                Image(systemName: "music.note").foregroundStyle(Palette.skyDark)
                                 VStack(alignment: .leading, spacing: 2) {
                                     FitText(text: track.title, font: .system(size: 14, weight: .semibold), lines: 1)
                                     FitText(text: track.album ?? "音频", font: .system(size: 11), color: Palette.textSub)

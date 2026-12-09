@@ -90,6 +90,53 @@ enum TaskStatus: String, Codable {
     case skipped
 }
 
+/// 播放模式：一个按钮轮流切换（单曲循环 → 顺序播放 → 随机播放）
+///
+/// “顺序播放”在队列**播完最后一首后回到第一首**继续：
+/// 听力宝是给孩子长时间熏听用的，播完就停会让家长以为坏了；
+/// 而旧版这里正好踩了另一个坑——队列只有一首时从结尾“重播”，
+/// 因为续播位置停在结尾，一秒就再次触发结束，于是界面无限闪烁。
+enum PlayMode: String, CaseIterable, Identifiable {
+    case repeatOne
+    case sequential
+    case shuffle
+
+    var id: String { rawValue }
+
+    /// 按钮上的主标题（要能塞进 1/4 屏宽）
+    var title: String {
+        switch self {
+        case .repeatOne: return "单曲"
+        case .sequential: return "顺序"
+        case .shuffle:    return "随机"
+        }
+    }
+
+    /// 完整名称（toast / 无障碍）
+    var displayName: String {
+        switch self {
+        case .repeatOne: return "单曲循环"
+        case .sequential: return "顺序播放"
+        case .shuffle:    return "随机播放"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .repeatOne: return "repeat.1"
+        case .sequential: return "repeat"
+        case .shuffle:    return "shuffle"
+        }
+    }
+
+    /// 点一下切到下一个模式
+    var next: PlayMode {
+        let all = PlayMode.allCases
+        guard let index = all.firstIndex(of: self) else { return .sequential }
+        return all[(index + 1) % all.count]
+    }
+}
+
 enum CalendarViewMode: String, Codable, CaseIterable, Identifiable {
     case week
     case month

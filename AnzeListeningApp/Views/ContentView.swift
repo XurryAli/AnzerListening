@@ -101,6 +101,9 @@ struct FloatingPlayer: View {
     @State private var settled: CGSize = .zero
     /// 手指拖动过程中的临时偏移
     @State private var dragging: CGSize = .zero
+    /// 这一次触摸到底算"拖"还是算"点"
+    @State private var isDragging = false
+    @GestureState private var pressed = false
 
     private var title: String {
         let value = audio.currentTrackTitle
@@ -120,24 +123,50 @@ struct FloatingPlayer: View {
         .offset(x: settled.width + dragging.width, y: settled.height + dragging.height)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: expanded)
         .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.78), value: settled)
-        .simultaneousGesture(dragGesture)
     }
 
-    // MARK: 拖动
+    // MARK: 手势
+    //
+    // 旧版把拖动挂在整组视图上（`simultaneousGesture`），圆钮本身又是 Button：
+    // 两者**同时**识别，手一拖，Button 的点击也照常触发 → 一拖就"展开"。
+    // 现在圆钮不再是 Button，只有一根 `minimumDistance: 0` 的拖动手势，
+    // 松手时按位移量分流：≤6pt 当点击（展开/收起），>6pt 只移动，绝不展开。
 
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
+    private var knobGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($pressed) { _, state, _ in state = true }
             .onChanged { value in
-                dragging = value.translation
+                let moved = hypot(value.translation.width, value.translation.height)
+                if moved > 6 { isDragging = true }
+                if isDragging { dragging = value.translation }
             }
             .onEnded { value in
-                let next = CGSize(width: settled.width + value.translation.width,
-                                  height: settled.height + value.translation.height)
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                    settled = clamped(next)
+                let moved = hypot(value.translation.width, value.translation.height)
+                if !isDragging || moved <= 6 {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        expanded = true
+                    }
                     dragging = .zero
+                } else {
+                    settle(to: value.translation)
                 }
+                isDragging = false
             }
+    }
+
+    /// 展开态只有"进度条 + 标题区"能拖，避免拖到按钮上误触
+    private var cardDragGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in dragging = value.translation }
+            .onEnded { value in settle(to: value.translation) }
+    }
+
+    private func settle(to translation: CGSize) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            settled = clamped(CGSize(width: settled.width + translation.width,
+                                     height: settled.height + translation.height))
+            dragging = .zero
+        }
     }
 
     /// 限制在屏幕内，不会被拖出可视区域
@@ -153,37 +182,39 @@ struct FloatingPlayer: View {
     // MARK: 收起：圆形毛玻璃按钮 + 声波图标
 
     private var knob: some View {
-        Button { expanded = true } label: {
-            ZStack {
-                // 系统毛玻璃底（深浅色自动适配）
-                Circle().fill(.ultraThinMaterial)
-                Circle().fill(Palette.primary.opacity(0.16))
-                Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+        ZStack {
+            // 系统毛玻璃底（深浅色自动适配）
+            Circle().fill(.ultraThinMaterial)
+            Circle().fill(Palette.primary.opacity(0.16))
+            Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
 
-                if busy {
-                    // 下载/加载中：环形进度
-                    Circle()
-                        .stroke(Palette.primary.opacity(0.22), lineWidth: 3)
-                        .frame(width: 40, height: 40)
-                    Circle()
-                        .trim(from: 0, to: max(0.04, app.preparing ? app.downloadProgress : 0.04))
-                        .stroke(Palette.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Palette.primary)
-                } else {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 21, weight: .bold))
-                        .foregroundStyle(Palette.primary)
-                        .symbolEffect(.variableColor.iterative.nonReversing, isActive: isPlaying)
-                }
+            if busy {
+                // 下载/加载中：环形进度
+                Circle()
+                    .stroke(Palette.primary.opacity(0.22), lineWidth: 3)
+                    .frame(width: 40, height: 40)
+                Circle()
+                    .trim(from: 0, to: max(0.04, app.preparing ? app.downloadProgress : 0.04))
+                    .stroke(Palette.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 40, height: 40)
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Palette.primary)
+            } else {
+                Image(systemName: "waveform")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(Palette.primary)
+                    .symbolEffect(.variableColor.iterative.nonReversing, isActive: isPlaying)
             }
-            .frame(width: 56, height: 56)
-            .shadow(color: Palette.shadow.opacity(0.18), radius: 12, x: 0, y: 5)
         }
-        .buttonStyle(.plain)
+        .frame(width: 56, height: 56)
+        .scaleEffect(pressed && !isDragging ? 0.94 : 1)
+        .shadow(color: Palette.shadow.opacity(0.18), radius: 12, x: 0, y: 5)
+        .contentShape(Circle())
+        .gesture(knobGesture)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("展开播放控制")
     }
 
@@ -232,7 +263,7 @@ struct FloatingPlayer: View {
                 .accessibilityLabel("收起")
             }
 
-            // 进度条
+            // 进度条（同时是展开态唯一可拖动的抓手，避开按钮）
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Palette.line).frame(height: 4)
@@ -241,6 +272,9 @@ struct FloatingPlayer: View {
                 }
             }
             .frame(height: 4)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+            .gesture(cardDragGesture)
 
             HStack(spacing: 0) {
                 Button { app.playPrevious() } label: {

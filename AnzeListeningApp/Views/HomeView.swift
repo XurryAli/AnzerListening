@@ -28,7 +28,6 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     heroHeader
                     calendarCard
-                    checkInRow
                     entryRow
                     dayTasksSection
                 }
@@ -69,26 +68,25 @@ struct HomeView: View {
         }
     }
 
+    /// 只显示图标，不再带"最近学习/设置"文字（截图标注：不需要文字，仅显示图标）
     private func heroToolButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                FitText(text: title, font: .system(size: 9.5, weight: .medium), lines: 1)
-            }
-            .foregroundStyle(Palette.textSub)
-            .frame(width: 46, height: 50)
-            .background(Palette.surface.opacity(0.92))
-            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .stroke(Palette.hairline, lineWidth: 1)
-            )
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Palette.textSub)
+                .frame(width: 40, height: 40)
+                .background(Palette.surface.opacity(0.92))
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .stroke(Palette.hairline, lineWidth: 1)
+                )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
     }
 
-    // MARK: - 学习日历卡
+    // MARK: - 学习日历卡（日历 + 打卡提示放在同一张卡片里）
 
     private var calendarCard: some View {
         VStack(spacing: 0) {
@@ -107,16 +105,10 @@ struct HomeView: View {
                         .foregroundStyle(Palette.textSub).frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
-                Button {
+                ActionPill(title: "回今天", style: .filled) {
                     month = Date()
                     selectedDay = DateUtil.startOfDay(Date())
-                } label: {
-                    FitText(text: "回今天", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Palette.primary)
-                        .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
@@ -124,9 +116,18 @@ struct HomeView: View {
 
             CalendarGridView(month: $month, mode: calendarMode, selected: $selectedDay,
                              mark: { app.dayMark($0) })
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
+
+            // 打卡提示与日历同卡：原来两张卡叠着，视觉上像"两个不相关的模块"
+            Divider()
+                .background(Palette.line)
+                .padding(.horizontal, 12)
+
+            checkInRow
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
         }
-        // 取消边框、去掉阴影：原来那层"深色描边感"就是阴影造成的
+        // 取消阴影：原来那层"深色描边感"就是阴影造成的
         .cardSurface(shadow: false)
     }
 
@@ -147,7 +148,7 @@ struct HomeView: View {
         month = Calendar.current.date(byAdding: comps, to: month) ?? month
     }
 
-    // MARK: - 打卡提示（无背景色）
+    // MARK: - 打卡提示（与日历同卡，无独立背景色）
 
     private var checkInRow: some View {
         HStack(spacing: 10) {
@@ -158,21 +159,14 @@ struct HomeView: View {
                         font: .system(size: 11), color: Palette.textSub, lines: 1)
             }
             Spacer(minLength: 4)
-            Button {
+            ActionPill(title: selectedQueueCount > 0 ? "开始听" : "暂无音频",
+                       symbol: "play.fill",
+                       style: .filled,
+                       enabled: selectedQueueCount > 0) {
                 Task { await app.playDay(startingAt: nil, date: selectedDay,
                                          queueName: isTodaySelected ? "今日任务" : DateUtil.friendlyDate(selectedDay) + "任务") }
-            } label: {
-                FitText(text: selectedQueueCount > 0 ? "开始听" : "暂无音频",
-                        font: .system(size: 12, weight: .bold), color: .white, lines: 1)
-                    .padding(.horizontal, 15).padding(.vertical, 8)
-                    .background(selectedQueueCount > 0 ? Palette.primary : Palette.textSub)
-                    .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(selectedQueueCount == 0)
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
     }
 
     private var selectedGroups: [TaskGroup] { app.taskGroups(on: selectedDay) }
@@ -257,13 +251,7 @@ struct HomeView: View {
                     font: .system(size: 15, weight: .bold), lines: 1)
             FitText(text: "去「我的计划」创建计划，或给今天的听单加几首音频",
                     font: .system(size: 12), color: Palette.textSub, lines: 2, alignment: .center)
-            Button { showPlans = true } label: {
-                FitText(text: "去创建计划", font: .system(size: 12, weight: .bold), color: .white, lines: 1)
-                    .padding(.horizontal, 18).padding(.vertical, 9)
-                    .background(Palette.primary)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
+            ActionPill(title: "去创建计划", symbol: "plus", style: .filled) { showPlans = true }
         }
         .frame(maxWidth: .infinity, minHeight: 160)
         .padding()
@@ -420,18 +408,16 @@ struct CalendarGridView: View {
         } label: {
             VStack(spacing: 2) {
                 ZStack {
-                    if isSelected {
-                        Circle().fill(isToday ? Palette.sun : Palette.primaryLight)
+                    // 今天与选中日期：无描边，底色统一用「我的计划」图标那块浅橙
+                    if isSelected || isToday {
+                        Circle().fill(Palette.primaryLight)
                     }
                     FitText(text: isToday ? "今" : "\(day)",
                             font: .system(size: 14, weight: isSelected || isToday ? .heavy : .semibold),
-                            color: isSelected ? Palette.primaryDark : Palette.text,
+                            color: isSelected || isToday ? Palette.primaryDark : Palette.text,
                             lines: 1, alignment: .center)
                 }
                 .frame(width: 32, height: 32)
-                .overlay(
-                    Circle().stroke(isSelected ? Palette.primary : Color.clear, lineWidth: 1.5)
-                )
                 Circle()
                     .fill(marker == .pending ? Palette.primary : (marker == .done ? Palette.mint : Color.clear))
                     .frame(width: 4, height: 4)
@@ -469,21 +455,10 @@ struct TaskGroupCard: View {
                             font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
                 Spacer(minLength: 4)
-                Button {
+                ActionPill(title: "播放", symbol: "play.fill", style: .filled) {
                     Task { await app.playDay(startingAt: nil, date: DateUtil.date(fromKey: dateKey) ?? Date(),
                                              queueName: group.planName) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                        FitText(text: "播放", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Palette.primary)
-                    .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
             .padding(.top, 12)

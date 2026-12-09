@@ -262,6 +262,12 @@ final class AudioEngine: ObservableObject {
     func resume() {
         guard player != nil else { return }
         if status == .paused || status == .stopped {
+            // 已经播到结尾再点播放，必须先回开头：
+            // 否则一 play 就立刻再次触发"播完"，界面表现为疯狂闪烁。
+            if duration > 0, currentTime >= duration - 0.6 {
+                restartFromBeginning()
+                return
+            }
             player?.rate = rate
             player?.play()
             status = .playing
@@ -280,6 +286,30 @@ final class AudioEngine: ObservableObject {
         teardown(keepStatus: false)
         currentTrackTitle = ""
         errorMessage = ""
+    }
+
+    /// 从头重播当前这份文件。
+    ///
+    /// 只有一个音频的队列（以及"单曲循环"）放完之后走这里：
+    /// 复用同一个 AVPlayerItem 只做 seek(0)，不重建播放器、不触发重新下载，
+    /// 所以既不会闪，也不会出现"到了结尾又立刻结束"的高频抖动。
+    func restartFromBeginning() {
+        guard let player else { return }
+        errorMessage = ""
+        isLoading = false
+        currentTime = 0
+        player.pause()
+        player.seek(to: CMTime(seconds: 0, preferredTimescale: 600),
+                    toleranceBefore: .zero,
+                    toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let player = self.player else { return }
+                player.rate = self.rate
+                player.play()
+                self.status = .playing
+                self.updateNowPlaying()
+            }
+        }
     }
 
     private func teardown(keepStatus: Bool) {

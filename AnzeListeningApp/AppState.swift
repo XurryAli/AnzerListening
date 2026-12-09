@@ -110,6 +110,8 @@ final class AppState: ObservableObject {
     @Published var downloadProgress: Double = 0
     /// 播放失败时的中文原因（播放页展示）
     @Published var playFailure = ""
+    /// 播放模式：单曲循环 / 顺序播放 / 随机播放（持久化到 UserDefaults）
+    @Published var playMode: PlayMode = .sequential
 
     private var context: ModelContext?
     private var saveCache: [UUID: Date] = [:]
@@ -134,6 +136,10 @@ final class AppState: ObservableObject {
     }
 
     init() {
+        if let raw = UserDefaults.standard.string(forKey: "playMode"),
+           let mode = PlayMode(rawValue: raw) {
+            playMode = mode
+        }
         // auth / audio / preview 都是嵌套的 ObservableObject。
         // 视图只 `@EnvironmentObject var app`，SwiftUI **不会**因为它们内部 @Published 变化而刷新，
         // 表现为"授权成功了但资源页还显示未连接""播放器状态不更新"。
@@ -1209,30 +1215,96 @@ final class AppState: ObservableObject {
     /// auto = true 表示一首放完自动接下一首，不主动弹出播放页
     func playNext(auto: Bool = false) {
         guard !playQueue.isEmpty else { return }
-        if let currentTrackID,
-           let index = playQueue.firstIndex(where: { $0 == currentTrackID }),
-           index + 1 < playQueue.count {
-            let next = playQueue[index + 1]
-            Task { @MainActor in
-                await self.play(trackID: next, queue: playQueue, queueName: playQueueName, openPlayer: !auto)
-            }
-        } else if let firstID = playQueue.first {
-            Task { @MainActor in
-                await self.play(trackID: firstID, queue: playQueue, queueName: playQueueName, openPlayer: !auto)
-            }
+        guard let nextID = nextTrackID(wrapping: true) else { return }
+
+        // 兜底：队列只有一首（或随机抽回自己）时**从开头重播**。
+        // 旧版这里走的是 play(trackID:) → 读到"上次停在结尾"的续播位置 →
+        // 一开播就再次触发结束 → 无限闪烁，正是家长看到的现象。
+        if nextID == currentTrackID {
+            restartCurrent(openPlayer: !auto)
+            return
+        }
+        Task { @MainActor in
+            await self.play(trackID: nextID, queue: playQueue, queueName: playQueueName, openPlayer: !auto)
         }
     }
 
     func playPrevious() {
         guard !playQueue.isEmpty else { return }
-        if let currentTrackID,
-           let index = playQueue.firstIndex(where: { $0 == currentTrackID }),
-           index > 0 {
-            let prev = playQueue[index - 1]
-            Task { @MainActor in await self.play(trackID: prev, queue: playQueue, queueName: playQueueName) }
-        } else if let firstID = playQueue.first {
-            Task { @MainActor in await self.play(trackID: firstID, queue: playQueue, queueName: playQueueName) }
+        guard let previousID = previousTrackID() else { return }
+        if previousID == currentTrackID {
+            restartCurrent(openPlayer: true)
+            return
         }
+        Task { @MainActor in
+            await self.play(trackID: previousID, queue: playQueue, queueName: playQueueName)
+        }
+    }
+
+    /// 切模式：一个按钮循环切换，立刻持久化，下次启动还是这个模式
+    @discardableResult
+    func cyclePlayMode() -> PlayMode {
+        playMode = playMode.next
+        UserDefaults.standard.set(playMode.rawValue, forKey: "playMode")
+        return playMode
+    }
+
+    /// 队列里的下一首。`wrapping` = 到队尾后回到第一首（顺序播放/列表循环）。
+    private func nextTrackID(wrapping: Bool) -> UUID? {
+        guard let first = playQueue.first else { return nil }
+        if playMode == .shuffle {
+            // 随机不重复当前这首，避免"随机"变成一直重播同一首
+            if let currentID = currentTrackID, playQueue.count > 1 {
+                return playQueue.filter { $0 != currentID }.randomElement()
+            }
+            return first
+        }
+        guard let currentID = currentTrackID,
+              let index = playQueue.firstIndex(of: currentID) else {
+            return first
+        }
+        if index + 1 < playQueue.count { return playQueue[index + 1] }
+        return wrapping ? first : nil
+    }
+
+    private func previousTrackID() -> UUID? {
+        guard let first = playQueue.first else { return nil }
+        if playMode == .shuffle {
+            if let currentID = currentTrackID, playQueue.count > 1 {
+                return playQueue.filter { $0 != currentID }.randomElement()
+            }
+            return first
+        }
+        guard let currentID = currentTrackID,
+              let index = playQueue.firstIndex(of: currentID) else {
+            return first
+        }
+        if index > 0 { return playQueue[index - 1] }
+        return playQueue.last
+    }
+
+    /// 从头重播当前这首：**不重建 AVPlayer、不重新下载**，所以不会闪。
+    private func restartCurrent(openPlayer: Bool) {
+        guard let id = currentTrackID else { return }
+        resetSavedPosition(trackID: id)
+        audio.restartFromBeginning()
+        preparing = false
+        if openPlayer { showingPlayer = true }
+        prefetchNext(after: id)
+    }
+
+    /// 把续播位置清成 0。一首放完之后必须清：
+    /// 否则下次再点它（或队列回绕到它）会从结尾"续播"，一秒就结束。
+    private func resetSavedPosition(trackID: UUID) {
+        lastProgress[trackID] = 0
+        pendingSeconds[trackID] = 0
+        saveCache[trackID] = nil
+        guard let context else { return }
+        let desc = FetchDescriptor<PlaybackState>(predicate: #Predicate { $0.trackID == trackID })
+        guard let state = (try? context.fetch(desc))?.first else { return }
+        state.position = 0
+        state.updatedAt = Date()
+        try? context.save()
     }
 
     private func handleCompletion(trackID: UUID) {
@@ -1249,7 +1321,16 @@ final class AppState: ObservableObject {
             toast("今天的英语时间完成啦，明天见")
             return
         }
-        playNext(auto: true)
+        // 这一首已经完整听完：它的续播位置归零。
+        // 不清的话，"单曲循环"和"队列只有一首"都会从结尾续播 → 立刻又触发结束 → 闪。
+        resetSavedPosition(trackID: trackID)
+
+        switch playMode {
+        case .repeatOne:
+            restartCurrent(openPlayer: false)
+        case .sequential, .shuffle:
+            playNext(auto: true)
+        }
     }
 
     private func saveProgress(trackID: UUID, position: TimeInterval) {
