@@ -177,12 +177,14 @@ final class NetdiskService: ObservableObject {
         guard decoded.errno == 0, let link = decoded.list?.first?.dlink, !link.isEmpty else {
             throw NetdiskError.emptyDownloadLink
         }
-        // dlink 需要拼接 access_token；再解析一次跳转，避免 AVPlayer 跟随 302 时丢失请求头。
+        // dlink 需要拼接 access_token。真正的 302 跟随与 header 注入交给
+        // StreamResourceLoader（AVAssetResourceLoaderDelegate）在处理播放请求时完成，
+        // 这里不再用 HEAD 预解析——百度 CDN 对 HEAD 常返回错误，反而会破坏直链。
         let sep = link.contains("?") ? "&" : "?"
         guard let dlinkURL = URL(string: link + sep + "access_token=" + token) else {
             throw NetdiskError.invalidURL
         }
-        return await resolvePlayableURL(dlinkURL)
+        return dlinkURL
     }
 
     /// 百度 dlink 是 302 跳转链接。用 URLSession 先拿到最终 CDN 地址，

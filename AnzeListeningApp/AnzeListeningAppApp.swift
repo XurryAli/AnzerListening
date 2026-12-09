@@ -8,7 +8,8 @@ struct AnzeListeningAppApp: App {
     var sharedModelContainer: ModelContainer = {
         let schema = Schema([
             Track.self, Plan.self, PlanDay.self, EbbinghausItem.self,
-            DailyPlan.self, PlaybackState.self, PlayEvent.self, Settings.self
+            DailyPlan.self, Playlist.self, DailyTaskItem.self,
+            PlaybackState.self, PlayEvent.self, Settings.self
         ])
         let config = ModelConfiguration(
             schema: schema,

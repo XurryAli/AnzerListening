@@ -83,6 +83,39 @@ enum DailyPlanSource: String, Codable {
     case ebbinghaus
 }
 
+/// 每日任务项状态。独立于艾宾浩斯项，用于首页「今日任务」的执行态。
+enum TaskStatus: String, Codable {
+    case pending
+    case done
+    case skipped
+}
+
+enum CalendarViewMode: String, Codable, CaseIterable, Identifiable {
+    case week
+    case month
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .week: return "周视图"
+        case .month: return "月视图"
+        }
+    }
+}
+
+enum TodayPlanSort: String, Codable, CaseIterable, Identifiable {
+    case time
+    case name
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .time: return "按创建时间"
+        case .name: return "按名称"
+        }
+    }
+}
+
 // MARK: - 曲目
 
 @Model
@@ -282,6 +315,71 @@ final class DailyPlan {
     }
 }
 
+// MARK: - 听单（可建立多个，与熏听计划完全独立）
+
+/// 一个可命名的听单。可建立多个，支持增删音频与排序。
+@Model
+final class Playlist {
+    var id: UUID
+    var name: String
+    var trackIDs: [UUID]
+    var createdAt: Date
+
+    init(id: UUID = UUID(), name: String, trackIDs: [UUID] = [], createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.trackIDs = trackIDs
+        self.createdAt = createdAt
+    }
+}
+
+// MARK: - 每日任务项（首页「今日任务」执行态）
+
+/// 某计划在某一天的一项听音任务。由 AppState 每天从计划展开生成，
+/// 支持「昨日未完成顺延」——未完成的项会在次日继续显示并标记 isCarryOver。
+@Model
+final class DailyTaskItem {
+    var id: UUID
+    var dateKey: String             // "yyyy-MM-dd"
+    var planID: UUID
+    var trackID: UUID
+    var statusRaw: String
+    var order: Int                  // 当日排序
+    var isCarryOver: Bool           // 是否昨日顺延而来
+    var isNew: Bool                 // 是否新听（艾宾浩斯用）
+    var stage: Int                  // 艾宾浩斯阶段（0=新听）
+    var createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        dateKey: String,
+        planID: UUID,
+        trackID: UUID,
+        status: TaskStatus = .pending,
+        order: Int = 0,
+        isCarryOver: Bool = false,
+        isNew: Bool = true,
+        stage: Int = 0,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.dateKey = dateKey
+        self.planID = planID
+        self.trackID = trackID
+        self.statusRaw = status.rawValue
+        self.order = order
+        self.isCarryOver = isCarryOver
+        self.isNew = isNew
+        self.stage = stage
+        self.createdAt = createdAt
+    }
+
+    var status: TaskStatus {
+        get { TaskStatus(rawValue: statusRaw) ?? .pending }
+        set { statusRaw = newValue.rawValue }
+    }
+}
+
 // MARK: - 播放状态 / 事件 / 设置
 
 @Model
@@ -351,6 +449,8 @@ final class Settings {
     var lastResetDateKey: String
     var playbackRateOptions: [Double]  // 倍速范围（家长门后可改）
     var isSimpleMode: Bool?            // 孩子端极简模式（可选，兼容旧数据）
+    var calendarViewRaw: String?       // 日历视图：week / month
+    var todayPlanSortRaw: String?      // 今日计划排序：time / name
 
     init(
         dailyLimitMinutes: Int = 20,
@@ -359,7 +459,9 @@ final class Settings {
         gateAnswer: String = "15",
         lastResetDateKey: String = "",
         playbackRateOptions: [Double] = [0.6, 0.8, 1.0, 1.2, 1.5],
-        isSimpleMode: Bool = false
+        isSimpleMode: Bool = false,
+        calendarView: CalendarViewMode = .week,
+        todayPlanSort: TodayPlanSort = .time
     ) {
         self.dailyLimitMinutes = dailyLimitMinutes
         self.sleepTimerMinutes = sleepTimerMinutes
@@ -368,5 +470,17 @@ final class Settings {
         self.lastResetDateKey = lastResetDateKey
         self.playbackRateOptions = playbackRateOptions
         self.isSimpleMode = isSimpleMode
+        self.calendarViewRaw = calendarView.rawValue
+        self.todayPlanSortRaw = todayPlanSort.rawValue
+    }
+
+    var calendarView: CalendarViewMode {
+        get { CalendarViewMode(rawValue: calendarViewRaw ?? "week") ?? .week }
+        set { calendarViewRaw = newValue.rawValue }
+    }
+
+    var todayPlanSort: TodayPlanSort {
+        get { TodayPlanSort(rawValue: todayPlanSortRaw ?? "time") ?? .time }
+        set { todayPlanSortRaw = newValue.rawValue }
     }
 }

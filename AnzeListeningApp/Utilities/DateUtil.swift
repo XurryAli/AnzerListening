@@ -66,4 +66,49 @@ enum DateUtil {
     static func minutesText(_ seconds: TimeInterval) -> String {
         "\(Int(seconds / 60))"
     }
+
+    /// 当前月第一天
+    static func startOfMonth(_ date: Date = Date()) -> Date {
+        let comps = calendar.dateComponents([.year, .month], from: date)
+        return calendar.date(from: comps) ?? startOfDay(date)
+    }
+
+    /// date 所在周的周日（一周从周日开始，与参考图一致）
+    static func startOfWeek(_ date: Date = Date()) -> Date {
+        let comps = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: date)
+        return calendar.date(from: comps) ?? startOfDay(date)
+    }
+
+    /// 一周 7 天（周日→周六）
+    static func weekDates(around date: Date = Date()) -> [Date] {
+        let start = startOfWeek(date)
+        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
+
+    /// 月视图的完整日期网格（周一列对齐的 42 格或按需），返回非 nil 的日期
+    static func monthDates(around date: Date = Date()) -> [Date?] {
+        let first = startOfMonth(date)
+        let weekday = calendar.component(.weekday, from: first) // 1=周日
+        let leading = weekday - 1
+        guard let range = calendar.range(of: .day, in: .month, for: first) else { return [] }
+        var cells: [Date?] = Array(repeating: nil, count: leading)
+        for day in range {
+            cells.append(calendar.date(byAdding: .day, value: day - 1, to: first))
+        }
+        while cells.count % 7 != 0 { cells.append(nil) }
+        return cells
+    }
+
+    /// 年月标题，如「2026年12月」
+    static func yearMonthText(_ date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy年M月"
+        f.locale = Locale(identifier: "zh_CN")
+        return f.string(from: date)
+    }
+
+    /// 是否同一天
+    static func isSameDay(_ a: Date, _ b: Date) -> Bool {
+        key(a) == key(b)
+    }
 }

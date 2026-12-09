@@ -89,7 +89,7 @@ struct SettingsView: View {
                                 set: { settings?.dailyLimitMinutes = $0; try? context.save() }
                             ))
                     navRow(icon: "calendar.badge.clock", title: "熏听计划",
-                           sub: app.activePlan.map { "\($0.name) · \($0.mode.displayName)" } ?? "尚未创建",
+                           sub: app.allPlans().isEmpty ? "尚未创建" : "已创建 \(app.allPlans().count) 个计划",
                            color: Palette.primary) { showPlanEdit = true }
                     stepRow(icon: "moon.fill", title: "睡眠定时",
                             sub: "默认播放时长",
@@ -97,6 +97,11 @@ struct SettingsView: View {
                                 get: { settings?.sleepTimerMinutes ?? 30 },
                                 set: { settings?.sleepTimerMinutes = $0; try? context.save() }
                             ))
+                }
+
+                group {
+                    calendarViewRow
+                    todaySortRow
                 }
 
                 group {
@@ -199,6 +204,50 @@ struct SettingsView: View {
             }
             Spacer(minLength: 6)
             Toggle("", isOn: isOn).labelsHidden().tint(Palette.mint)
+        }
+        .padding(14)
+    }
+
+    private var calendarViewRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                IconSlot(symbol: "calendar", foreground: Palette.sun, background: Palette.sunLight)
+                VStack(alignment: .leading, spacing: 2) {
+                    FitText(text: "日历视图", font: .system(size: 13, weight: .bold), lines: 1)
+                    FitText(text: "首页学习日历的展示方式", font: .system(size: 11), color: Palette.textSub, lines: 1)
+                }
+            }
+            Picker("", selection: Binding(
+                get: { settings?.calendarView ?? .week },
+                set: { settings?.calendarView = $0; try? context.save() }
+            )) {
+                ForEach(CalendarViewMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(14)
+    }
+
+    private var todaySortRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                IconSlot(symbol: "arrow.up.arrow.down", foreground: Palette.purple, background: Palette.purpleLight)
+                VStack(alignment: .leading, spacing: 2) {
+                    FitText(text: "今日计划排序", font: .system(size: 13, weight: .bold), lines: 1)
+                    FitText(text: "首页今日任务里多个计划的排列顺序", font: .system(size: 11), color: Palette.textSub, lines: 1)
+                }
+            }
+            Picker("", selection: Binding(
+                get: { settings?.todayPlanSort ?? .time },
+                set: { settings?.todayPlanSort = $0; try? context.save() }
+            )) {
+                ForEach(TodayPlanSort.allCases) { s in
+                    Text(s.displayName).tag(s)
+                }
+            }
+            .pickerStyle(.segmented)
         }
         .padding(14)
     }

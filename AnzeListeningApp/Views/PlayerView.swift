@@ -13,12 +13,13 @@ struct PlayerView: View {
     private var isPad: Bool { sizeClass == .regular }
     private var audio: AudioEngine { app.audio }
     private var rates: [Double] { settingsQuery.first?.playbackRateOptions ?? [0.6, 0.8, 1.0, 1.2, 1.5] }
-    private var queueCount: Int { app.todayTracks().count }
+    private var queueCount: Int { app.playQueue.count }
     private var queueIndex: Int {
         guard let id = app.currentTrackID,
-              let index = app.todayTracks().firstIndex(where: { $0.id == id }) else { return 0 }
+              let index = app.playQueue.firstIndex(where: { $0 == id }) else { return 0 }
         return index + 1
     }
+    private var queueTracks: [Track] { app.playQueue.compactMap { app.track(byID: $0) } }
 
     var body: some View {
         GeometryReader { geo in
@@ -49,17 +50,14 @@ struct PlayerView: View {
 
     private var planStrip: some View {
         HStack(spacing: 8) {
-            Image(systemName: "calendar.badge.clock").font(.system(size: 12, weight: .bold))
-            FitText(text: app.activePlan?.name ?? "今日听单", font: .system(size: 12, weight: .bold), lines: 1)
+            Image(systemName: "list.bullet.rectangle").font(.system(size: 12, weight: .bold))
+            FitText(text: app.playQueueName.isEmpty ? "当前播放" : app.playQueueName,
+                    font: .system(size: 12, weight: .bold), lines: 1)
             Spacer(minLength: 6)
-            if let plan = app.activePlan {
-                FitText(text: "第 \(PlanEngine.currentDayIndex(plan: plan))/\(plan.totalDays) 天",
-                        font: .system(size: 11, weight: .semibold), color: Palette.primary, monospaced: true)
-            }
-            PlanCells(plan: app.activePlan)
-                .frame(width: 90)
+            FitText(text: "第 \(queueIndex) / \(queueCount) 首",
+                    font: .system(size: 11, weight: .semibold), color: Palette.primary, monospaced: true)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 12).padding(.vertical, 10)
         .background(Palette.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -267,7 +265,7 @@ struct PlayerView: View {
     private var queueSheet: some View {
         NavigationStack {
             List {
-                ForEach(Array(app.todayTracks().enumerated()), id: \.element.id) { index, track in
+                ForEach(Array(queueTracks.enumerated()), id: \.element.id) { index, track in
                     HStack(spacing: 10) {
                         Text("\(index + 1)").font(.system(size: 12, weight: .heavy)).foregroundStyle(Palette.textSub)
                             .frame(width: 22)
@@ -279,7 +277,9 @@ struct PlayerView: View {
                         if app.currentTrackID == track.id {
                             StateTag(kind: .done)
                         }
-                        Button { Task { await app.play(track: track) } } label: {
+                        Button {
+                            Task { await app.play(track: track, queue: app.playQueue, queueName: app.playQueueName) }
+                        } label: {
                             Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
                         }
                         .buttonStyle(.plain)
@@ -287,7 +287,7 @@ struct PlayerView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("当前听单")
+            .navigationTitle("当前队列")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

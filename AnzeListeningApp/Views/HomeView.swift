@@ -5,302 +5,391 @@ struct HomeView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Query private var settingsQuery: [Settings]
+    @Query private var playlists: [Playlist]
+    @Query private var plans: [Plan]
     @State private var showPlaylist = false
+    @State private var calendarMonth = Date()
 
     private var isPad: Bool { sizeClass == .regular }
     private var settings: Settings? { settingsQuery.first }
-    private var simpleMode: Bool { settings?.isSimpleMode ?? false }
+    private var calendarMode: CalendarViewMode { settings?.calendarView ?? .week }
 
     var body: some View {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
-                    if !simpleMode {
-                        greeting
-                        progressCard
-                        if app.activePlan != nil { planStrip }
-                    }
-                    todayLabel
-                    heroCard(width: geo.size.width)
-                    if !simpleMode { quickGrid }
+                    calendarCard
+                    entryRow
+                    todayTasksSection
                 }
-                .padding(.horizontal, isPad ? 24 : 20)
+                .padding(.horizontal, isPad ? 24 : 16)
                 .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.bottom, 120) // 给悬浮播放条留空间
                 .frame(maxWidth: Metrics.contentWidth(isPad: isPad))
                 .frame(maxWidth: .infinity)
             }
         }
         .background(Palette.appBg.ignoresSafeArea())
-        .sheet(isPresented: $showPlaylist) { playlistSheet }
     }
 
-    // MARK: 问候
-    private var greeting: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                FitText(text: "你好呀 👋", font: .system(size: 22, weight: .heavy), lines: 1)
-                FitText(text: "今天也来听听故事吧", font: .system(size: 13), color: Palette.textSub, lines: 1)
-            }
-            Spacer(minLength: 8)
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.sunLight)
-                Text("🦊").font(.system(size: 28))
-            }
-            .frame(width: 50, height: 50)
-            .fixedSize()
-            .accessibilityLabel("小狐狸头像")
-        }
-    }
-
-    // MARK: 今日听力进度
-    private var progressCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
-                    FitText(text: "今日听力", font: .system(size: 13, weight: .semibold), color: Palette.textSub)
-                    Spacer(minLength: 8)
-                    FitText(text: "\(Int(app.dailyListenedSeconds / 60)) / \(settings?.dailyLimitMinutes ?? 20) 分钟",
-                            font: .system(size: 14, weight: .heavy), color: Palette.primary,
-                            lines: 1, minScale: 0.9, monospaced: true)
+    // MARK: - 学习日历卡（参考图）
+    private var calendarCard: some View {
+        VStack(spacing: 0) {
+            // 顶部标题栏
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(Palette.sunLight)
+                    Image(systemName: "child.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(Palette.primary)
                 }
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Palette.line)
-                        Capsule()
-                            .fill(LinearGradient(colors: [Palette.sun, Palette.primary],
-                                                 startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(0, g.size.width * progressRatio))
+                .frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 1) {
+                    FitText(text: "安安的学习日历", font: .system(size: 16, weight: .heavy), lines: 1)
+                    FitText(text: DateUtil.yearMonthText(calendarMonth),
+                            font: .system(size: 11), color: Palette.textSub, lines: 1)
+                }
+                Spacer(minLength: 6)
+                // 最近学习
+                Button { app.selectedTab = .stats } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "clock.fill").font(.system(size: 17))
+                        FitText(text: "最近学习", font: .system(size: 10), lines: 1)
                     }
+                    .foregroundStyle(Palette.textSub)
+                    .frame(width: 52)
                 }
-                .frame(height: 12)
-                HStack {
-                    FitText(text: "已听 \(Int(app.dailyListenedSeconds / 60)) 分钟",
-                            font: .system(size: 11), color: Palette.textSub)
-                    Spacer(minLength: 8)
-                    FitText(text: "还剩 \(Int(app.remainingSeconds() / 60)) 分钟",
-                            font: .system(size: 11), color: Palette.textSub)
-                }
-            }
-        }
-    }
-
-    private var progressRatio: CGFloat {
-        let limit = app.dailyLimitSeconds()
-        guard limit > 0 else { return 0 }
-        return CGFloat(min(app.dailyListenedSeconds / limit, 1))
-    }
-
-    // MARK: 计划进度条
-    private var planStrip: some View {
-        Button { app.selectedTab = .plan } label: {
-            Card {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "calendar.badge.clock")
-                            .font(.system(size: 12, weight: .semibold))
-                        FitText(text: app.activePlan?.name ?? "熏听计划",
-                                font: .system(size: 12, weight: .bold), lines: 1)
-                        Spacer(minLength: 6)
-                        if let plan = app.activePlan {
-                            FitText(text: "第 \(PlanEngine.currentDayIndex(plan: plan)) / \(plan.totalDays) 天 ›",
-                                    font: .system(size: 12, weight: .heavy), color: Palette.primary,
-                                    lines: 1, minScale: 0.85, monospaced: true)
-                        }
+                .buttonStyle(.plain)
+                // 设置
+                Button { app.selectedTab = .settings } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "gearshape.fill").font(.system(size: 17))
+                        FitText(text: "设置", font: .system(size: 10), lines: 1)
                     }
-                    PlanCells(plan: app.activePlan)
+                    .foregroundStyle(Palette.textSub)
+                    .frame(width: 40)
                 }
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+
+            Divider().background(Palette.line)
+
+            // 日历网格
+            CalendarGridView(month: $calendarMonth, mode: calendarMode, hasTaskOn: { key in
+                app.allTaskItems().contains { $0.dateKey == key && $0.status == .pending }
+            })
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+
+            // 打卡提示卡
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    FitText(text: "快去学习，完成今天打卡吧",
+                            font: .system(size: 14, weight: .bold), color: Color(hex: "6B5B2E"), lines: 1)
+                    FitText(text: "今天学习 \(todayDoneCount) 个内容 · 完成计划 \(donePlanCount) 个",
+                            font: .system(size: 11), color: Color(hex: "8A7A4E"), lines: 1)
+                }
+                Spacer(minLength: 6)
+                Button {
+                    Task { await app.playToday() }
+                } label: {
+                    FitText(text: "去打卡›", font: .system(size: 12, weight: .bold), color: .white, lines: 1)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Palette.purple)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(12)
+            .padding(.horizontal, 4)
         }
-        .buttonStyle(.plain)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 4)
     }
 
-    // MARK: 今日听单标题
-    private var todayLabel: some View {
-        Button { showPlaylist = true } label: {
-            HStack {
-                FitText(text: "今日听单 · \(app.todayTracks().count) 首 ›",
-                        font: .system(size: 13, weight: .bold), color: Palette.textSub)
-                Spacer(minLength: 8)
-                if !simpleMode {
-                    FitText(text: "🔥 坚持打卡", font: .system(size: 12, weight: .semibold), color: Palette.primary)
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .buttonStyle(.plain)
+    private var todayDoneCount: Int { app.todayTaskItems().filter { $0.status == .done }.count }
+    private var donePlanCount: Int {
+        let groups = app.todayTaskGroups()
+        return groups.filter { $0.items.allSatisfy { $0.status == .done } }.count
     }
 
-    // MARK: 主角：大播放键
-    private func heroCard(width: CGFloat) -> some View {
-        let first = app.todayTracks().first
-        return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(LinearGradient(colors: [Color(hex: "FFD9A8"), Color(hex: "FF9E7A"), Color(hex: "FF7A5C")],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-            Circle().fill(Color.white.opacity(0.15)).frame(width: 170, height: 170)
-                .offset(x: width * 0.45, y: -50)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 12, weight: .bold))
-                    FitText(text: "接着听", font: .system(size: 11, weight: .heavy))
-                }
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Color.white.opacity(0.9))
-                .foregroundStyle(Palette.primaryDark)
-                .clipShape(Capsule())
-
-                FitText(text: app.activePlan?.name ?? first?.album ?? "安泽听力宝",
-                        font: .system(size: 24, weight: .heavy), color: .white, lines: 2)
-                FitText(text: first.map { "《\($0.title)》" } ?? "去资源库添加音频吧",
-                        font: .system(size: 13), color: .white.opacity(0.92), lines: 1)
-
-                HStack(spacing: 14) {
-                    Button { Task { await app.playToday() } } label: {
-                        ZStack {
-                            Circle().fill(.white)
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 32, weight: .bold))
-                                .foregroundStyle(Palette.primary)
-                                .offset(x: 3)
-                        }
-                    }
-                    .frame(width: Metrics.heroPlay, height: Metrics.heroPlay)
-                    .fixedSize()
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("播放")
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        FitText(text: first.map { "《\($0.title)》" } ?? "还没有内容",
-                                font: .system(size: 14, weight: .bold), color: .white, lines: 1)
-                        FitText(text: "点一下从上次断点继续",
-                                font: .system(size: 12), color: .white.opacity(0.85), lines: 1)
-                    }
-                    Spacer(minLength: 4)
-                }
-                .padding(.top, 8)
-            }
-            .padding(20)
-        }
-        .frame(height: 210)
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 6)
-    }
-
-    // MARK: 次级入口
-    private var quickGrid: some View {
+    // MARK: - 我的听单 / 我的计划 入口
+    private var entryRow: some View {
         HStack(spacing: Metrics.gap) {
-            quickItem(title: "换内容", sub: "去资源库选",
-                      symbol: "books.vertical.fill", tint: Palette.sky, bg: Palette.skyLight) {
-                app.selectedTab = .resource
-            }
-            quickItem(title: "看成绩", sub: "本周记录",
-                      symbol: "rosette", tint: Palette.purple, bg: Palette.purpleLight) {
-                app.selectedTab = .stats
-            }
+            entryCard(
+                title: "我的听单",
+                sub: playlists.isEmpty ? "点这里创建听单" : "\(playlists.count) 个听单",
+                symbol: "music.note.list",
+                tint: Palette.sky,
+                bg: Palette.skyLight
+            ) { showPlaylist = true }
+
+            entryCard(
+                title: "我的计划",
+                sub: plans.isEmpty ? "点这里创建计划" : "\(plans.count) 个计划",
+                symbol: "calendar.badge.clock",
+                tint: Palette.primary,
+                bg: Palette.primaryLight
+            ) { app.selectedTab = .plan }
         }
+        .sheet(isPresented: $showPlaylist) { PlaylistListView().environmentObject(app) }
     }
 
-    private func quickItem(title: String, sub: String, symbol: String,
+    private func entryCard(title: String, sub: String, symbol: String,
                            tint: Color, bg: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                IconSlot(symbol: symbol, foreground: tint, background: bg)
+                IconSlot(symbol: symbol, foreground: tint, background: bg, size: 18, slot: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    FitText(text: title, font: .system(size: 13, weight: .bold), lines: 1)
+                    FitText(text: title, font: .system(size: 14, weight: .heavy), lines: 1)
                     FitText(text: sub, font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Palette.textSub)
             }
             .padding(14)
             .background(Palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
     }
-}
 
-// MARK: - 今日听单管理
-
-private extension HomeView {
-    var playlistSheet: some View {
-        NavigationStack {
-            List {
-                if app.todayTracks().isEmpty {
-                    FitText(text: "听单还是空的，去资源库选几首吧", font: .system(size: 13), color: Palette.textSub)
-                        .frame(maxWidth: .infinity, minHeight: 100)
-                } else {
-                    ForEach(Array(app.todayTracks().enumerated()), id: \.element.id) { index, track in
-                        HStack(spacing: 10) {
-                            Image(systemName: "music.note").font(.system(size: 14)).foregroundStyle(Palette.mintDark)
-                            VStack(alignment: .leading, spacing: 2) {
-                                FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
-                                FitText(text: "第 \(index + 1) 首", font: .system(size: 11), color: Palette.textSub)
-                            }
-                            Spacer(minLength: 4)
-                            Button { Task { await app.play(track: track) } } label: {
-                                Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
-                            }
-                            .buttonStyle(.plain)
-                            Button { app.removeFromToday(trackID: track.id) } label: {
-                                Image(systemName: "minus.circle.fill").font(.system(size: 20)).foregroundStyle(Palette.textSub)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .onMove { offsets, destination in
-                        app.moveTodayTrack(from: offsets, to: destination)
-                    }
-                    .onDelete { offsets in
-                        let tracks = app.todayTracks()
-                        for index in offsets where index < tracks.count {
-                            app.removeFromToday(trackID: tracks[index].id)
-                        }
-                    }
+    // MARK: - 今天任务
+    private var todayTasksSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    FitText(text: "今天任务", font: .system(size: 22, weight: .heavy), lines: 1)
+                    FitText(text: "\(app.todayTaskGroups().count) 个计划 · \(app.todayTaskItems().filter { $0.status == .pending }.count) 个内容",
+                            font: .system(size: 12), color: Palette.textSub, lines: 1)
                 }
+                Spacer(minLength: 6)
+                Button { app.completeAllTasks() } label: {
+                    FitText(text: "全部磨耳朵", font: .system(size: 11, weight: .bold), color: Palette.primary)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(Palette.primaryLight)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                Button { app.skipAllTasks() } label: {
+                    FitText(text: "全部请假", font: .system(size: 11, weight: .bold), color: Palette.sun)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(Palette.sunLight)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("今日听单")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { EditButton() }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("清空") { app.clearToday() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showPlaylist = false }
+
+            let groups = app.todayTaskGroups()
+            if groups.isEmpty {
+                emptyTasks
+            } else {
+                ForEach(groups) { group in
+                    TaskGroupCard(group: group)
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .padding(.top, 4)
+    }
+
+    private var emptyTasks: some View {
+        VStack(spacing: 10) {
+            BareIcon(symbol: "sparkles", size: 34, color: Palette.primary)
+            FitText(text: "今天还没有任务", font: .system(size: 15, weight: .bold))
+            FitText(text: "去「我的计划」创建计划，今天的内容会自动出现在这里",
+                    font: .system(size: 12), color: Palette.textSub, alignment: .center, lines: 2)
+            Button { app.selectedTab = .plan } label: {
+                FitText(text: "去创建计划", font: .system(size: 12, weight: .bold), color: .white)
+                    .padding(.horizontal, 18).padding(.vertical, 9)
+                    .background(Palette.primary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, minHeight: 180)
+        .padding()
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
-// MARK: - 计划格子（首页 / 计划页共用）
+// MARK: - 日历网格（周视图 / 月视图）
 
-struct PlanCells: View {
-    let plan: Plan?
+struct CalendarGridView: View {
+    @Binding var month: Date
+    let mode: CalendarViewMode
+    let hasTaskOn: (String) -> Bool
+
+    private var weekdayLabels: [String] { ["日", "一", "二", "三", "四", "五", "六"] }
+
+    private var dates: [Date?] {
+        mode == .week ? DateUtil.weekDates(around: month).map { Optional($0) } : DateUtil.monthDates(around: month)
+    }
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let plan {
-                let current = PlanEngine.currentDayIndex(plan: plan)
-                let total = max(plan.totalDays, current)
-                ForEach(0..<min(total, 30), id: \.self) { i in
-                    let day = i + 1
-                    Capsule()
-                        .fill(cellColor(day: day, current: current))
-                        .frame(height: 8)
+        VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                ForEach(weekdayLabels, id: \.self) { label in
+                    FitText(text: label, font: .system(size: 12, weight: .semibold),
+                            color: Palette.textSub, lines: 1, alignment: .center)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 8) {
+                ForEach(Array(dates.enumerated()), id: \.offset) { _, date in
+                    if let date {
+                        dayCell(date)
+                    } else {
+                        Color.clear.frame(height: 36)
+                    }
                 }
             }
         }
-        .accessibilityLabel("计划进度")
     }
 
-    private func cellColor(day: Int, current: Int) -> Color {
-        if day < current { return Palette.sun }
-        if day == current { return Palette.primary }
-        return Palette.line
+    private func dayCell(_ date: Date) -> some View {
+        let isToday = DateUtil.isSameDay(date, Date())
+        let key = DateUtil.key(date)
+        let hasTask = hasTaskOn(key)
+        let day = Calendar.current.component(.day, from: date)
+        return VStack(spacing: 3) {
+            ZStack {
+                if isToday {
+                    Circle().fill(Palette.sun)
+                }
+                FitText(text: isToday ? "今" : "\(day)",
+                        font: .system(size: 14, weight: isToday ? .heavy : .semibold),
+                        color: isToday ? Palette.primaryDark : Palette.text,
+                        lines: 1, alignment: .center)
+            }
+            .frame(width: 36, height: 36)
+            Circle().fill(hasTask ? Palette.primary : Color.clear).frame(width: 4, height: 4)
+        }
+        .frame(height: 44)
+    }
+}
+
+// MARK: - 单个计划今日任务卡
+
+struct TaskGroupCard: View {
+    @EnvironmentObject var app: AppState
+    let group: TaskGroup
+
+    private var totalText: String {
+        let seconds = group.items.reduce(0) { $0 + (app.track(byID: $1.trackID)?.duration ?? 0) }
+        return "\(Int(seconds / 60)) 分钟"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 计划头部
+            HStack(spacing: 8) {
+                Image(systemName: group.plan.mode == .ebbinghaus ? "brain.head.profile" : "leaf.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 1) {
+                    FitText(text: group.plan.name, font: .system(size: 15, weight: .heavy), color: .white, lines: 1)
+                    FitText(text: "第 \(PlanEngine.currentDayIndex(plan: group.plan))/\(max(group.plan.totalDays, 1)) 天 · \(group.plan.mode.displayName)",
+                            font: .system(size: 10), color: .white.opacity(0.9), lines: 1)
+                }
+                Spacer(minLength: 4)
+                Button { app.selectedTab = .plan } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+
+            // 统计条：音频数量 + 听力时间
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    Image(systemName: "music.note").font(.system(size: 11))
+                    FitText(text: "\(group.audioCount) 首", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: "clock").font(.system(size: 11))
+                    FitText(text: totalText, font: .system(size: 11, weight: .bold), color: .white, lines: 1)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                    FitText(text: "\(group.doneCount)/\(group.audioCount)", font: .system(size: 11, weight: .bold), color: .white, lines: 1)
+                }
+            }
+
+            // 今日音频横向列表
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(group.items) { item in
+                        taskTrackTile(item)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            LinearGradient(colors: [Color(hex: "FFD9A8"), Color(hex: "FF9E7A"), Color(hex: "FF7A5C")],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: Color.black.opacity(0.07), radius: 10, x: 0, y: 4)
+    }
+
+    private func taskTrackTile(_ item: DailyTaskItem) -> some View {
+        let track = app.track(byID: item.trackID)
+        let done = item.status == .done
+        let skip = item.status == .skipped
+        return VStack(alignment: .leading, spacing: 4) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(colors: [Palette.mintLight, Palette.skyLight],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 104, height: 92)
+                Image(systemName: "book.closed.fill").font(.system(size: 30))
+                    .foregroundStyle(Palette.primary.opacity(0.6))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if done || skip {
+                    ZStack {
+                        Circle().fill(done ? Palette.mint : Palette.sun)
+                        Image(systemName: done ? "checkmark" : "minus")
+                            .font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                    }
+                    .frame(width: 24, height: 24)
+                    .padding(6)
+                }
+                if item.isCarryOver {
+                    FitText(text: "补", font: .system(size: 9, weight: .bold), color: .white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Palette.purple)
+                        .clipShape(Capsule())
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .topTrailing)
+                }
+            }
+            FitText(text: track?.title ?? "音频", font: .system(size: 11, weight: .bold), color: .white, lines: 2)
+            HStack(spacing: 3) {
+                if item.isNew {
+                    FitText(text: "新听", font: .system(size: 9, weight: .bold), color: .white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.white.opacity(0.25)).clipShape(Capsule())
+                } else {
+                    FitText(text: "复习\(item.stage)天", font: .system(size: 9, weight: .bold), color: .white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.white.opacity(0.25)).clipShape(Capsule())
+                }
+                Button {
+                    if let track { Task { await app.play(track: track, queue: app.todayQueue(), queueName: group.plan.name) } }
+                } label: {
+                    Image(systemName: "play.circle.fill").font(.system(size: 16)).foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 104)
     }
 }

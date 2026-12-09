@@ -38,7 +38,18 @@ final class AudioEngine: ObservableObject {
     private var didApplyResume = false
 
     private let logger = Logger(subsystem: "com.anze.listening", category: "audio")
-    private let headerFieldsKey = "AVURLAssetHTTPHeaderFieldsKey"
+
+    /// 根据 URL 类型创建可播放的 Asset：
+    /// - 本地 file:// 直接播放
+    /// - 网络地址走 StreamResourceLoader 注入百度 dlink 必需的 header
+    static func makeAsset(for url: URL) -> AVURLAsset {
+        if url.isFileURL { return AVURLAsset(url: url) }
+        let headers = [
+            "User-Agent": "pan.baidu.com",
+            "Referer": "https://pan.baidu.com/"
+        ]
+        return StreamResourceLoader.asset(realURL: url, headers: headers)
+    }
 
     /// 睡眠定时到点回调
     var onSleepTimerFired: (() -> Void)?
@@ -76,12 +87,7 @@ final class AudioEngine: ObservableObject {
     ) {
         stop()
 
-        // 百度 dlink 需要带请求头，AVURLAsset 的 header 选项在自签自用场景下可用
-        let headers = [
-            "User-Agent": "pan.baidu.com",
-            "Referer": "https://pan.baidu.com/"
-        ]
-        let asset = AVURLAsset(url: url, options: [headerFieldsKey: headers])
+        let asset = Self.makeAsset(for: url)
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
 

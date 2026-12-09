@@ -26,6 +26,13 @@ struct ContentView: View {
                 iPhoneLayout
             }
 
+            // 全局悬浮迷你播放条（贴底，位于 TabBar 之上）
+            if app.audio.status != .stopped {
+                MiniPlayerBar()
+                    .environmentObject(app)
+                    .zIndex(50)
+            }
+
             // 全局 toast
             if let message = app.toastMessage {
                 VStack {
@@ -37,7 +44,7 @@ struct ContentView: View {
                         .padding(.vertical, 11)
                         .background(Palette.text.opacity(0.9))
                         .clipShape(Capsule())
-                        .padding(.bottom, 90)
+                        .padding(.bottom, 96)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 .animation(.easeOut, value: app.toastMessage)
@@ -47,19 +54,20 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                app.refreshPlan()
+                app.refreshTodayTasks()
                 app.loadDailySeconds()
             }
         }
+        .fullScreenCover(isPresented: $app.showingPlayer) {
+            PlayerView().environmentObject(app)
+        }
     }
 
-    // MARK: iPhone：TabView
+    // MARK: iPhone：TabView（无播放 tab）
     private var iPhoneLayout: some View {
         TabView(selection: $app.selectedTab) {
             HomeView().tag(AppState.Tab.home)
                 .tabItem { Label("首页", systemImage: "house.fill") }
-            PlayerPlaceholderView().tag(AppState.Tab.player)
-                .tabItem { Label("播放", systemImage: "headphones") }
             PlanView().tag(AppState.Tab.plan)
                 .tabItem { Label("计划", systemImage: "calendar.badge.clock") }
             ResourceView().tag(AppState.Tab.resource)
@@ -70,12 +78,9 @@ struct ContentView: View {
                 .tabItem { Label("我的", systemImage: "gearshape.fill") }
         }
         .tint(Palette.primary)
-        .fullScreenCover(isPresented: $app.showingPlayer) {
-            PlayerView().environmentObject(app)
-        }
     }
 
-    // MARK: iPad：左侧听单 + 右侧播放器（分栏，不增加操作层级）
+    // MARK: iPad：左侧导航 + 右侧内容
     private var iPadLayout: some View {
         NavigationSplitView {
             List {
@@ -100,155 +105,77 @@ struct ContentView: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $app.showingPlayer) {
-            PlayerView().environmentObject(app)
-        }
     }
 }
 
-/// 播放 Tab：展示当前计划、当前曲目与今日听单；完整播放器仍是全屏 cover。
-private struct PlayerPlaceholderView: View {
+// MARK: - 全局悬浮迷你播放条
+
+struct MiniPlayerBar: View {
     @EnvironmentObject var app: AppState
 
-    private var tracks: [Track] { app.todayTracks() }
-    private var currentID: UUID? { app.currentTrackID }
+    private var title: String { app.audio.currentTrackTitle }
+    private var isPlaying: Bool { app.audio.status == .playing }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: Metrics.gap) {
-                header
-                planCard
-                currentCard
-                queueSection
-            }
-            .padding(20)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Palette.appBg.ignoresSafeArea())
-    }
+        VStack {
+            Spacer()
+            HStack(spacing: 12) {
+                // 封面
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(LinearGradient(colors: [Palette.mintLight, Palette.sunLight],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Image(systemName: "music.note")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(Palette.primary)
+                }
+                .frame(width: 42, height: 42)
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                FitText(text: "今日熏听", font: .system(size: 24, weight: .heavy))
-                FitText(text: "当前计划与今日听单", font: .system(size: 12), color: Palette.textSub)
-            }
-            Spacer(minLength: 8)
-            if app.audio.status != .stopped {
-                Button { app.showingPlayer = true } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "rectangle.expand.vertical").font(.system(size: 13, weight: .bold))
-                        FitText(text: "播放器", font: .system(size: 12, weight: .bold))
+                // 标题 + 来源
+                VStack(alignment: .leading, spacing: 2) {
+                    FitText(text: title.isEmpty ? "正在播放" : title,
+                            font: .system(size: 13, weight: .bold), lines: 1)
+                    FitText(text: app.playQueueName.isEmpty ? "安泽听力宝" : app.playQueueName,
+                            font: .system(size: 10), color: Palette.textSub, lines: 1)
+                }
+
+                Spacer(minLength: 4)
+
+                // 迷你进度（细线）
+                if app.audio.duration > 0 {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Palette.line).frame(height: 3)
+                            Capsule().fill(Palette.primary)
+                                .frame(width: g.size.width * CGFloat(app.audio.currentTime / app.audio.duration), height: 3)
+                        }
                     }
-                    .foregroundStyle(Palette.primary)
+                    .frame(width: 60)
                 }
-                .buttonStyle(.plain)
-            }
-        }
-    }
 
-    private var planCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 12, weight: .bold))
-                    FitText(text: "当前计划", font: .system(size: 12, weight: .bold), color: Palette.textSub)
-                    Spacer(minLength: 6)
-                    Button { app.selectedTab = .plan } label: {
-                        FitText(text: "查看 ›", font: .system(size: 12, weight: .bold), color: Palette.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let plan = app.activePlan {
-                    FitText(text: plan.name, font: .system(size: 20, weight: .heavy), lines: 1)
-                    FitText(text: "第 \(PlanEngine.currentDayIndex(plan: plan)) / \(plan.totalDays) 天 · \(plan.mode.displayName)",
-                            font: .system(size: 12), color: Palette.textSub, monospaced: true)
-                    PlanCells(plan: plan)
-                } else {
-                    FitText(text: "还没有计划，去计划页创建吧", font: .system(size: 13), color: Palette.textSub)
-                }
-            }
-        }
-    }
-
-    private var currentCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform").font(.system(size: 12, weight: .bold))
-                    FitText(text: "当前曲目", font: .system(size: 12, weight: .bold), color: Palette.textSub)
-                }
-                HStack(spacing: 12) {
+                // 播放 / 暂停
+                Button { app.audio.toggle() } label: {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.primaryLight)
-                        Image(systemName: "headphones").font(.system(size: 24)).foregroundStyle(Palette.primary)
-                    }
-                    .frame(width: 52, height: 52).fixedSize()
-                    VStack(alignment: .leading, spacing: 3) {
-                        FitText(text: app.audio.currentTrackTitle.isEmpty
-                                ? (tracks.first?.title ?? "还没有播放内容")
-                                : app.audio.currentTrackTitle,
-                                font: .system(size: 15, weight: .bold), lines: 2)
-                        FitText(text: app.audio.status == .playing ? "正在播放"
-                                : app.audio.status == .paused ? "已暂停" : "点下方按钮开始",
-                                font: .system(size: 11), color: Palette.textSub)
-                    }
-                    Spacer(minLength: 4)
-                }
-                PrimaryButton(title: app.audio.status == .stopped ? "开始今日熏听" : "回到播放页") {
-                    if app.audio.status == .stopped {
-                        Task { await app.playToday() }
-                    } else {
-                        app.showingPlayer = true
+                        Circle().fill(Palette.primary)
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
                     }
                 }
-            }
-        }
-    }
-
-    private var queueSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                FitText(text: "今日听单 · \(tracks.count) 首", font: .system(size: 13, weight: .bold), color: Palette.textSub)
-                Spacer(minLength: 8)
-                Button { app.selectedTab = .plan } label: {
-                    FitText(text: "管理 ›", font: .system(size: 12, weight: .bold), color: Palette.primary)
-                }
+                .frame(width: 38, height: 38)
                 .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "暂停" : "播放")
             }
-            if tracks.isEmpty {
-                FitText(text: "听单为空，去资源页添加音频", font: .system(size: 13), color: Palette.textSub)
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                    .background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: Metrics.radiusInner, style: .continuous))
-            } else {
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.mintLight)
-                            Text("\(index + 1)").font(.system(size: 12, weight: .heavy)).foregroundStyle(Palette.mintDark)
-                        }
-                        .frame(width: 30, height: 30).fixedSize()
-                        VStack(alignment: .leading, spacing: 2) {
-                            FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
-                            FitText(text: track.album ?? "音频", font: .system(size: 11), color: Palette.textSub, lines: 1)
-                        }
-                        Spacer(minLength: 4)
-                        if currentID == track.id {
-                            StateTag(kind: .done)
-                        }
-                        Button { Task { await app.play(track: track) } } label: {
-                            Image(systemName: "play.circle.fill").font(.system(size: 22)).foregroundStyle(Palette.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(10)
-                    .background(Palette.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: -2)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 74) // 抬到 TabBar 之上
+            .contentShape(Rectangle())
+            .onTapGesture { app.showingPlayer = true }
         }
+        .allowsHitTesting(true)
     }
 }
