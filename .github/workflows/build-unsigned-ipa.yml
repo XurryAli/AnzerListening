@@ -131,13 +131,20 @@ jobs:
             --data-urlencode "client_secret=$BAIDU_SECRET_KEY" \
             --data-urlencode "redirect_uri=http://localhost:8080/callback")
           echo "接口返回：$RESP"
+          # 附带指纹与长度写进注解，便于无需登录日志即可比对（sha256 前 12 位不可逆）
+          fp() { printf '%s' "$1" | sha256sum | cut -c1-12; }
+          # 去掉可能粘进来的空白后再算指纹
+          AK="$(printf '%s' "$BAIDU_APP_KEY" | tr -d ' \t\r\n')"
+          SK="$(printf '%s' "$BAIDU_SECRET_KEY" | tr -d ' \t\r\n')"
+          INFO="AppKey 长度 ${#AK} 指纹 $(fp "$AK")；SecretKey 长度 ${#SK} 指纹 $(fp "$SK")"
+          EXPECT="期望：AppKey 长度 32 指纹 f5ebeae9fcb1；SecretKey 长度 32 指纹 2cfc056aafce"
           case "$RESP" in
             *invalid_grant*)
-              echo "::notice::✓ 百度凭证有效（AppKey / SecretKey 均被百度认可）" ;;
+              echo "::notice::✓ 百度凭证有效（AppKey / SecretKey 均被百度认可）。$INFO" ;;
             *invalid_client*)
-              echo "::error::✗ 百度凭证无效：GitHub Secrets 里的 AppKey 或 SecretKey 与百度开放平台不一致，请重新填写" ;;
+              echo "::error::✗ 百度凭证无效。$INFO ｜ $EXPECT" ;;
             *)
-              echo "::warning::无法判定凭证状态，返回内容见上方日志" ;;
+              echo "::warning::无法判定凭证状态。$INFO ｜ $EXPECT" ;;
           esac
 
       - name: 同步 Swift 文件到 Xcode 工程

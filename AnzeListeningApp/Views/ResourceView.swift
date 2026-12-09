@@ -433,6 +433,25 @@ struct ResourceView: View {
     }
 
     // MARK: - 授权
+
+    /// 凭证指纹行：只显示长度 + 头尾各 4 位，既能比对又不整串暴露。
+    private func credentialRow(_ label: String, _ value: String) -> some View {
+        let head = String(value.prefix(4))
+        let tail = String(value.suffix(4))
+        let masked = value.count > 10 ? "\(head)…\(tail)" : value
+        return HStack(spacing: 8) {
+            FitText(text: label, font: .system(size: 11, weight: .semibold),
+                    color: Palette.textSub, lines: 1)
+                .frame(width: 72, alignment: .leading)
+            FitText(text: masked, font: .system(size: 11), color: Palette.text,
+                    lines: 1, monospaced: true)
+            Spacer(minLength: 4)
+            FitText(text: "\(value.count) 位", font: .system(size: 11),
+                    color: value.count == 32 || value.count == 9 ? Palette.mintDark : .red,
+                    lines: 1)
+        }
+    }
+
     private var authSheet: some View {
         NavigationStack {
             VStack(spacing: 20) {
@@ -501,6 +520,27 @@ struct ResourceView: View {
                 if !app.auth.message.isEmpty {
                     FitText(text: app.auth.message, font: .system(size: 12), color: Palette.textSub)
                 }
+
+                // 凭证自查：把 App 里实际编译进去的凭证指纹列出来，
+                // 出错时能一眼和百度开放平台/CI 日志对照，不用再靠猜。
+                if BaiduConfig.isConfigured {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 6) {
+                            credentialRow("AppKey", BaiduSecrets.appKey)
+                            credentialRow("AppID", BaiduSecrets.appID)
+                            credentialRow("SecretKey", BaiduSecrets.secretKey)
+                            FitText(text: "与百度开放平台「应用详情」里的值逐位比对；\nAppKey 应为 32 位、AppID 为纯数字、SecretKey 为 32 位。\n如不一致，请更新 GitHub Secrets 里的 BAIDU_APP_KEY / BAIDU_APP_ID / BAIDU_SECRET_KEY 后重新编译。",
+                                    font: .system(size: 11), color: Palette.textSub, lines: 6)
+                        }
+                        .padding(.top, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        FitText(text: "查看当前凭证（排错用）", font: .system(size: 12, weight: .semibold),
+                                color: Palette.textSub, lines: 1)
+                    }
+                    .tint(Palette.textSub)
+                }
+
                 Spacer()
             }
             .padding(24)
