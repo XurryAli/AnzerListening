@@ -930,7 +930,8 @@ final class AppState: ObservableObject {
         await play(trackID: track.id, queue: queue, queueName: queueName)
     }
 
-    func play(trackID: UUID, queue: [UUID]? = nil, queueName: String = "", allowFallback: Bool = true) async {
+    func play(trackID: UUID, queue: [UUID]? = nil, queueName: String = "", allowFallback: Bool = true,
+              openPlayer: Bool = true) async {
         guard let context else { return }
         guard let track = self.track(byID: trackID) else {
             toast("这首音频已失效，请从资源库重新添加")
@@ -955,7 +956,7 @@ final class AppState: ObservableObject {
         audio.currentTrackTitle = title
         audio.errorMessage = ""
         audio.isLoading = true
-        showingPlayer = true          // 立刻进播放页，任何情况下都有反馈
+        if openPlayer { showingPlayer = true }   // 立刻进播放页，任何情况下都有反馈
         preparing = true
         playFailure = ""
         downloadProgress = 0
@@ -1085,15 +1086,20 @@ final class AppState: ObservableObject {
         await playDay(startingAt: track?.id, date: Date(), queueName: "今日任务")
     }
 
-    func playNext() {
+    /// auto = true 表示一首放完自动接下一首，不主动弹出播放页
+    func playNext(auto: Bool = false) {
         guard !playQueue.isEmpty else { return }
         if let currentTrackID,
            let index = playQueue.firstIndex(where: { $0 == currentTrackID }),
            index + 1 < playQueue.count {
             let next = playQueue[index + 1]
-            Task { @MainActor in await self.play(trackID: next, queue: playQueue, queueName: playQueueName) }
+            Task { @MainActor in
+                await self.play(trackID: next, queue: playQueue, queueName: playQueueName, openPlayer: !auto)
+            }
         } else if let firstID = playQueue.first {
-            Task { @MainActor in await self.play(trackID: firstID, queue: playQueue, queueName: playQueueName) }
+            Task { @MainActor in
+                await self.play(trackID: firstID, queue: playQueue, queueName: playQueueName, openPlayer: !auto)
+            }
         }
     }
 
@@ -1123,7 +1129,7 @@ final class AppState: ObservableObject {
             toast("今天的英语时间完成啦，明天见")
             return
         }
-        playNext()
+        playNext(auto: true)
     }
 
     private func saveProgress(trackID: UUID, position: TimeInterval) {

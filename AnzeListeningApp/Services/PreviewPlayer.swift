@@ -85,6 +85,12 @@ final class PreviewPlayer: ObservableObject {
         isPlaying = false
     }
 
+    func resume() {
+        guard player != nil else { return }
+        player?.play()
+        isPlaying = true
+    }
+
     func stop() {
         cleanup()
         playingID = nil

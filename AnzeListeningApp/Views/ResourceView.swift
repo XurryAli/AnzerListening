@@ -479,7 +479,7 @@ struct ResourceView: View {
     /// 第一次点要等下载（有进度），之后再次点就是秒开。
     private func preview(_ file: NetdiskFile) async {
         if app.preview.playingID == file.id {
-            app.preview.toggle(id: file.id, url: URL(fileURLWithPath: "/dev/null"))
+            if app.preview.isPlaying { app.preview.pause() } else { app.preview.resume() }
             return
         }
         app.preview.preparingID = file.id
