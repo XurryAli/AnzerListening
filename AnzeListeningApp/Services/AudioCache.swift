@@ -99,6 +99,13 @@ final class AudioCache: ObservableObject {
             // 只做初筛（是音频容器、且 iOS 有解码器）。
             // 能不能真的播出声音，由下载时的 canDecode 与播放前的一次校验决定。
             guard let info = AudioFileInspector.inspect(url), info.playable else { continue }
+            // **后缀必须和真实容器一致**：AVFoundation 是按后缀挑 demuxer 的，
+            // 一个装着 m4a 的 "xxx.mp3" 会被判成解码失败（-11800）。
+            // 后缀不对就当没下过，让下载路径按真实容器重存一份。
+            let diskExt = url.pathExtension.lowercased()
+            if info.ext != diskExt, AudioFileInspector.supportedExtensions.contains(info.ext) {
+                continue
+            }
             return url
         }
         return nil
