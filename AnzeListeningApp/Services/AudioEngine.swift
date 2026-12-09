@@ -113,8 +113,6 @@ final class AudioEngine: ObservableObject {
 
         let item = AVPlayerItem(url: fileURL)
         item.audioTimePitchAlgorithm = .timeDomain
-        item.canPlayFastForward = true
-        item.canPlaySlowForward = true
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = false
         // 关键：告诉系统「这是纯音频，切到后台 / 锁屏后继续播」。
@@ -525,18 +523,18 @@ final class AudioEngine: ObservableObject {
         }
     }
 
-    /// 激活音频会话；会话已经是对的就不重复调用（`setActive` 有开销，也会打断其他音频）
+    /// 激活音频会话。
+    /// `AVAudioSession` 没有 `isActive` 属性，只能直接 `setActive(true)`：
+    /// 会话已经是激活态时这一步是幂等的空操作，不会打断其他 App。
     private func activateSession() {
         let session = AVAudioSession.sharedInstance()
         if session.category != .playback {
             try? session.setCategory(.playback, mode: .default, options: [])
         }
-        if !session.isActive {
-            do {
-                try session.setActive(true)
-            } catch {
-                logger.error("激活音频会话失败：\(error.localizedDescription)")
-            }
+        do {
+            try session.setActive(true)
+        } catch {
+            logger.error("激活音频会话失败：\(error.localizedDescription)")
         }
     }
 
