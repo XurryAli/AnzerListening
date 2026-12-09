@@ -933,6 +933,8 @@ final class AppState: ObservableObject {
     func play(trackID: UUID, queue: [UUID]? = nil, queueName: String = "", allowFallback: Bool = true,
               openPlayer: Bool = true) async {
         guard let context else { return }
+        // 同一首正在下载时重复点击，直接忽略，避免重复下载
+        if preparing && currentTrackID == trackID { return }
         guard let track = self.track(byID: trackID) else {
             toast("这首音频已失效，请从资源库重新添加")
             return
