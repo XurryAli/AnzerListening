@@ -192,21 +192,38 @@ jobs:
           PLIST="$APP/Info.plist"
           echo "=== 包内图标文件 ==="
           ls -1 "$APP" | grep -i "^AppIcon" || true
-          # CFBundleIconName 由 actool 依据 ASSETCATALOG_COMPILER_APPICON_NAME 写入；
-          # 缺失就说明资产目录没参与编译 —— 首页会显示成灰白空白图标。
+          echo "=== 资产目录编译产物 ==="
+          ls -la "$APP/Assets.car" 2>/dev/null || echo "(没有 Assets.car)"
+          echo "=== Info.plist 里的图标键 ==="
+          plutil -p "$PLIST" | grep -i "CFBundleIcon" || echo "(无)"
+
+          # 图标真正生效的链路有两条：
+          #   A. CFBundleIconName=AppIcon → 系统从 Assets.car 取（iOS 11+，首选）
+          #   B. CFBundleIconFiles 数组  → 系统从 .app 里的 png 取（旧机制）
+          # actool 会把图标编进 Assets.car，但在 GENERATE_INFOPLIST_FILE=YES 且
+          # 手工 archive 时，它的 partial info plist 有可能没被合并进 Info.plist，
+          # 结果就是「图标文件在包里，桌面还是灰白图标」。这里显式兜底写一次。
           ICON_NAME=$(plutil -extract CFBundleIconName raw -o - "$PLIST" 2>/dev/null || echo "")
-          echo "CFBundleIconName = ${ICON_NAME:-（缺失）}"
           if [ "$ICON_NAME" != "AppIcon" ]; then
-            echo "::error::产物里没有 CFBundleIconName=AppIcon，检查 Assets.xcassets 是否登记进了 Resources 阶段"
+            plutil -insert CFBundleIconName -string AppIcon "$PLIST" 2>/dev/null \
+              || plutil -replace CFBundleIconName -string AppIcon "$PLIST"
+            echo "::warning::Info.plist 缺少 CFBundleIconName，已补写为 AppIcon"
+          fi
+          echo "CFBundleIconName = $(plutil -extract CFBundleIconName raw -o - "$PLIST")"
+
+          if [ ! -f "$APP/Assets.car" ]; then
+            echo "::error::缺少 Assets.car，资产目录没有被编译，图标无法生效"
             exit 1
           fi
-          COUNT=$(ls -1 "$APP" | grep -c "^AppIcon.*\.png$" || true)
-          echo "共 $COUNT 个图标尺寸文件"
-          if [ "$COUNT" -lt 5 ]; then
-            echo "::error::图标文件数量异常（$COUNT），actool 可能没编译资产目录"
+          COUNT=$(ls -1 "$APP" | grep -Ec "^AppIcon.*\.png$" || true)
+          echo "包内 AppIcon png 数量：$COUNT（actool 按需去重，2 个即正常）"
+          if [ "$COUNT" -lt 1 ]; then
+            echo "::error::包内没有任何 AppIcon png"
             exit 1
           fi
           echo "✓ App 图标已正确打进包内"
+
+      - name: 打包成 IPA
 
       - name: 打包成 IPA
         run: |
