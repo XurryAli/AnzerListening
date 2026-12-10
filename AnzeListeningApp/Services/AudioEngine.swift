@@ -770,7 +770,7 @@ final class AudioEngine: ObservableObject {
 
         if preempted || frozenGuardHits >= 2 {
             silentHits += 1
-            logger.info("检测到播放异常（抢会话=\(preempted) 卡住=\(frozenGuardHits)），第 \(silentHits) 次修复")
+            logger.info("检测到播放异常（抢会话=\(preempted) 卡住=\(self.frozenGuardHits)），第 \(self.silentHits) 次修复")
             if silentHits > 6 {
                 // 反复修不好：与其让它"假装在播"，不如停下来明确告诉家长
                 let message = "播放被其他应用占用，已暂停。点播放继续收听"
