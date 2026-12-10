@@ -30,6 +30,77 @@ def insert_before(text: str, marker: str, lines: list[str]) -> str:
     return text[:pos] + "".join(lines) + text[pos:]
 
 
+def ensure_assets(text: str, src: pathlib.Path) -> tuple[str, bool]:
+    """保证 Assets.xcassets 被登记进工程，且声明了 AppIcon。
+
+    资产目录不参与 .swift 的逐文件比对，一旦漏登记，编译能过、
+    但装到手机上就是个灰白空白图标 —— 所以这里单独兜一层。
+    """
+    if not (src / "Assets.xcassets").is_dir():
+        return text, False
+
+    changed = False
+    ref_id, bld_id = "CA0000000000000000000010", "DA0000000000000000000010"
+
+    if "folder.assetcatalog" not in text:
+        for i in range(200):
+            cand_ref, cand_bld = "CA%022d" % (10 + i), "DA%022d" % (10 + i)
+            if cand_ref not in text and cand_bld not in text:
+                ref_id, bld_id = cand_ref, cand_bld
+                break
+
+        text = insert_before(
+            text,
+            "/* End PBXBuildFile section */",
+            [
+                '\t\t%s /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; '
+                'fileRef = %s /* Assets.xcassets */; };\n' % (bld_id, ref_id)
+            ],
+        )
+        text = insert_before(
+            text,
+            "/* End PBXFileReference section */",
+            [
+                '\t\t%s /* Assets.xcassets */ = {isa = PBXFileReference; '
+                'lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; '
+                'sourceTree = "<group>"; };\n' % ref_id
+            ],
+        )
+
+        # 挂到 AnzeListeningApp 组下：该组 path = AnzeListeningApp，
+        # 所以子项的 path 只写文件名，不能重复带目录。
+        anchor = "\t\t\tpath = AnzeListeningApp;\n"
+        pos = text.find(anchor)
+        close = text.rfind("\t\t\t);\n", 0, pos) if pos > 0 else -1
+        if close > 0:
+            text = (
+                text[:close]
+                + "\t\t\t\t%s /* Assets.xcassets */,\n" % ref_id
+                + text[close:]
+            )
+
+        text = insert_after(
+            text,
+            "/* Begin PBXResourcesBuildPhase section */",
+            "files = (\n",
+            ['\t\t\t\t%s /* Assets.xcassets in Resources */,\n' % bld_id],
+        )
+        changed = True
+
+    if "ASSETCATALOG_COMPILER_APPICON_NAME" not in text:
+        line = "\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n"
+        marker = "\t\t\t\tCODE_SIGN_STYLE = Automatic;\n"
+        if marker in text:
+            text = text.replace(marker, line + marker)
+        else:
+            text = insert_before(text, "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER", [line])
+        changed = True
+
+    if changed:
+        print("sync_pbxproj: 已补登记 Assets.xcassets / AppIcon")
+    return text, changed
+
+
 def main() -> int:
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
     projs = list(root.glob("*.xcodeproj"))
@@ -43,6 +114,14 @@ def main() -> int:
         return 0
 
     text = pbx.read_text(encoding="utf-8")
+    changed = False
+
+    # ---- 1. Assets.xcassets / AppIcon ----
+    # 资产目录不是 .swift，不会被下面的逻辑覆盖；单独兜一层：
+    # 缺登记就补登记，缺 ASSETCATALOG_COMPILER_APPICON_NAME 就补上。
+    # 少了任何一项，装到手机上就是那个灰色空白图标。
+    text, asset_changed = ensure_assets(text, src)
+    changed = changed or asset_changed
 
     # 已登记的 swift 文件（path 可能带子目录），按文件名比对
     existing = {
@@ -52,7 +131,10 @@ def main() -> int:
     disk = sorted(p.name for p in src.rglob("*.swift"))
     missing = [name for name in disk if name not in existing]
     if not missing:
-        print("sync_pbxproj: all %d .swift files already registered, no change" % len(disk))
+        if changed:
+            pbx.write_text(text, encoding="utf-8")
+        else:
+            print("sync_pbxproj: all %d .swift files already registered, no change" % len(disk))
         return 0
 
     used = set(re.findall(r"\b([0-9A-F]{24})\b", text))

@@ -185,6 +185,29 @@ jobs:
           echo "=== 补写后 ==="
           plutil -extract UIBackgroundModes json -o - "$PLIST"
 
+      - name: 校验 App 图标已入包
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/AnzeListeningApp.xcarchive/Products/Applications" -name "AnzeListeningApp.app" -type d | head -n 1)
+          PLIST="$APP/Info.plist"
+          echo "=== 包内图标文件 ==="
+          ls -1 "$APP" | grep -i "^AppIcon" || true
+          # CFBundleIconName 由 actool 依据 ASSETCATALOG_COMPILER_APPICON_NAME 写入；
+          # 缺失就说明资产目录没参与编译 —— 首页会显示成灰白空白图标。
+          ICON_NAME=$(plutil -extract CFBundleIconName raw -o - "$PLIST" 2>/dev/null || echo "")
+          echo "CFBundleIconName = ${ICON_NAME:-（缺失）}"
+          if [ "$ICON_NAME" != "AppIcon" ]; then
+            echo "::error::产物里没有 CFBundleIconName=AppIcon，检查 Assets.xcassets 是否登记进了 Resources 阶段"
+            exit 1
+          fi
+          COUNT=$(ls -1 "$APP" | grep -c "^AppIcon.*\.png$" || true)
+          echo "共 $COUNT 个图标尺寸文件"
+          if [ "$COUNT" -lt 5 ]; then
+            echo "::error::图标文件数量异常（$COUNT），actool 可能没编译资产目录"
+            exit 1
+          fi
+          echo "✓ App 图标已正确打进包内"
+
       - name: 打包成 IPA
         run: |
           set -e
