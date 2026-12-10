@@ -28,7 +28,16 @@ struct ResourceView: View {
 
     private var audioFiles: [NetdiskFile] { files.filter { !$0.isDir } }
     private var folderFiles: [NetdiskFile] { files.filter { $0.isDir } }
-    private var selectedFiles: [NetdiskFile] { audioFiles.filter { selection.contains($0.id) } }
+    /// 多选里既可能是音频，也可能是文件夹（文件夹整包下载）
+    private var selectedItems: [NetdiskFile] { files.filter { selection.contains($0.id) } }
+
+    /// 文件夹批量下载的进度（null = 没有在跑）
+    @State private var folderRun: FolderRun?
+
+    private struct FolderRun {
+        var done: Int
+        var total: Int
+    }
 
     var body: some View {
         NavigationStack {
@@ -44,6 +53,7 @@ struct ResourceView: View {
                     }
 
                     toolbar
+                    if let run = folderRun { folderProgressBar(run) }
                     if !path.isEmpty { backButton }
                     if isLoading {
                         ProgressView("加载中…").frame(maxWidth: .infinity, minHeight: 120)
@@ -113,15 +123,15 @@ struct ResourceView: View {
             FitText(text: "已选 \(selection.count) 首", font: .system(size: 12, weight: .bold), color: Palette.textSub)
             HStack(spacing: 8) {
                 batchButton(title: "下载所选", symbol: "arrow.down.circle", color: Palette.mint) {
-                    guard !selectedFiles.isEmpty else { app.toast("请先长按选择音频"); return }
-                    Task { await download(selectedFiles) }
+                    guard !selectedItems.isEmpty else { app.toast("请先长按选择音频或文件夹"); return }
+                    Task { await download(selectedItems) }
                 }
                 batchButton(title: "全选本页", symbol: "checkmark.circle", color: Palette.sky) {
-                    if selection.count == audioFiles.count { selection.removeAll() }
-                    else { selection = Set(audioFiles.map { $0.id }) }
+                    if selection.count == files.count { selection.removeAll() }
+                    else { selection = Set(files.map { $0.id }) }
                 }
             }
-            FitText(text: "下载完成后，到「已下载」里加入听单或计划",
+            FitText(text: "文件夹会整包下载（含子目录）· 下完到「已下载」里加入听单或计划",
                     font: .system(size: 10), color: Palette.textSub, lines: 1)
         }
         .padding(12)
@@ -232,10 +242,14 @@ struct ResourceView: View {
     // 所以不管是资源页点「下载所选」、播放时自动下载、还是后台预取下一首，
     // 都会出现在这里 —— 家长不用猜"到底下到哪儿了"。
 
+    private var hasAnyDownload: Bool {
+        !app.activeDownloads.isEmpty || !app.pausedDownloads.isEmpty
+    }
+
     private var activeDownloadsSheet: some View {
         NavigationStack {
             Group {
-                if app.activeDownloads.isEmpty {
+                if !hasAnyDownload {
                     VStack(spacing: 10) {
                         Image(systemName: "arrow.down.to.line")
                             .font(.system(size: 34, weight: .semibold))
@@ -250,8 +264,20 @@ struct ResourceView: View {
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 8) {
-                            ForEach(app.activeDownloads) { item in
-                                downloadRow(item: item)
+                            if !app.activeDownloads.isEmpty {
+                                downloadSectionTitle("正在下载 · \(app.activeDownloads.count)")
+                                ForEach(app.activeDownloads) { item in
+                                    downloadRow(item: item)
+                                }
+                            }
+                            if !app.pausedDownloads.isEmpty {
+                                downloadSectionTitle("已暂停 · \(app.pausedDownloads.count)")
+                                ForEach(app.pausedDownloads) { item in
+                                    pausedRow(item: item)
+                                }
+                                FitText(text: "暂停会保留已经下好的部分，点「继续」从断点接着下",
+                                        font: .system(size: 11), color: Palette.textSub, lines: 2)
+                                    .padding(.top, 2)
                             }
                             FitText(text: "下载完成后会自动出现在「已下载」里",
                                     font: .system(size: 11), color: Palette.textSub, lines: 1)
@@ -275,6 +301,16 @@ struct ResourceView: View {
         .presentationDetents([.medium, .large])
     }
 
+    private func downloadSectionTitle(_ text: String) -> some View {
+        HStack {
+            FitText(text: text, font: .system(size: 12, weight: .bold),
+                    color: Palette.textSub, lines: 1)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 2)
+    }
+
+    /// 正在下载的一行：进度 + 暂停 + 取消
     private func downloadRow(item: DownloadProgressItem) -> some View {
         HStack(spacing: 12) {
             ZStack {
@@ -285,9 +321,13 @@ struct ResourceView: View {
             }
             .frame(width: 40, height: 40)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 FitText(text: item.title,
                         font: .system(size: 14, weight: .semibold), lines: 1)
+                if !item.folder.isEmpty {
+                    FitText(text: item.folder, font: .system(size: 10),
+                            color: Palette.textSub, lines: 1)
+                }
                 ProgressView(value: min(max(item.progress, 0), 1))
                     .progressViewStyle(.linear)
                     .tint(Palette.primary)
@@ -296,7 +336,76 @@ struct ResourceView: View {
             FitText(text: "\(Int(min(max(item.progress, 0), 1) * 100))%",
                     font: .system(size: 12, weight: .bold),
                     color: Palette.primary, lines: 1, monospaced: true)
-                .frame(width: 44, alignment: .trailing)
+                .frame(width: 42, alignment: .trailing)
+
+            Button { app.pauseDownload(item) } label: {
+                Image(systemName: "pause.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(Palette.sky)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("暂停下载")
+
+            Button { app.cancelDownload(item) } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(Palette.textSub.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消下载")
+        }
+        .padding(12)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// 已暂停的一行：继续 / 取消
+    private func pausedRow(item: DownloadProgressItem) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Palette.skyLight)
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Palette.sky)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 5) {
+                FitText(text: item.title,
+                        font: .system(size: 14, weight: .semibold), lines: 1)
+                HStack(spacing: 5) {
+                    FitText(text: "已暂停 \(Int(min(max(item.progress, 0), 1) * 100))%",
+                            font: .system(size: 11, weight: .semibold),
+                            color: Palette.textSub, lines: 1)
+                    if !item.folder.isEmpty {
+                        FitText(text: "· \(item.folder)", font: .system(size: 10),
+                                color: Palette.textSub.opacity(0.8), lines: 1)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+
+            Button {
+                Task { await app.resumeDownload(item) }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
+                    FitText(text: "继续", font: .system(size: 12, weight: .bold), lines: 1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Palette.primary)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button { app.discardPausedDownload(item) } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(Palette.textSub.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消这条下载")
         }
         .padding(12)
         .background(Palette.surface)
@@ -306,25 +415,89 @@ struct ResourceView: View {
     // MARK: - 列表
     private var folderList: some View {
         ForEach(folderFiles) { file in
+            if multiSelect { folderSelectionRow(file) } else { folderRow(file) }
+        }
+    }
+
+    /// 文件夹行：点整行进入下一级，右侧按钮整包下载（含子目录）
+    private func folderRow(_ file: NetdiskFile) -> some View {
+        HStack(spacing: 10) {
+            IconSlot(symbol: "folder.fill", foreground: Palette.sun,
+                     background: Palette.sunLight, size: 20, slot: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                FitText(text: file.name, font: .system(size: 14, weight: .bold), lines: 1)
+                FitText(text: "文件夹 · 可整包下载", font: .system(size: 11), color: Palette.textSub, lines: 1)
+            }
+            Spacer(minLength: 4)
+
+            // 整包下载：展开成音频清单后逐个下，进度显示在「下载中」
             Button {
-                path.append(file.name); selection.removeAll()
-                Task { await load() }
+                Task { await download([file]) }
             } label: {
-                HStack(spacing: 12) {
-                    IconSlot(symbol: "folder.fill", foreground: Palette.sun, background: Palette.sunLight, size: 20, slot: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        FitText(text: file.name, font: .system(size: 14, weight: .bold), lines: 1)
-                        FitText(text: "文件夹", font: .system(size: 11), color: Palette.textSub)
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(Palette.textSub)
-                }
-                .padding(13)
-                .background(Palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Palette.sky)
+                    .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("下载整个文件夹")
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12)).foregroundStyle(Palette.textSub)
         }
+        .padding(13)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { open(file) }
+    }
+
+    private func folderSelectionRow(_ file: NetdiskFile) -> some View {
+        let chosen = selection.contains(file.id)
+        return HStack(spacing: 11) {
+            Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22))
+                .foregroundStyle(chosen ? Palette.primary : Palette.textSub)
+            IconSlot(symbol: "folder.fill", foreground: Palette.sun,
+                     background: Palette.sunLight, size: 18, slot: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                FitText(text: file.name, font: .system(size: 13, weight: .bold), lines: 1)
+                FitText(text: "文件夹", font: .system(size: 11), color: Palette.textSub, lines: 1)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(11)
+        .background(chosen ? Palette.primaryLight : Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if chosen { selection.remove(file.id) } else { selection.insert(file.id) }
+        }
+    }
+
+    private func open(_ file: NetdiskFile) {
+        path.append(file.name); selection.removeAll()
+        Task { await load() }
+    }
+
+    /// 文件夹下载进度条（工具栏下方一行，长任务时家长知道还在跑）
+    private func folderProgressBar(_ run: FolderRun) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 12, weight: .bold))
+                FitText(text: "正在下载文件夹 · \(run.done)/\(run.total)",
+                        font: .system(size: 12, weight: .semibold), lines: 1)
+                Spacer(minLength: 4)
+            }
+            .foregroundStyle(Palette.sky)
+            ProgressView(value: run.total > 0 ? Double(run.done) / Double(run.total) : 0)
+                .progressViewStyle(.linear)
+                .tint(Palette.sky)
+        }
+        .padding(11)
+        .background(Palette.skyLight)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var trackList: some View {
@@ -506,25 +679,63 @@ struct ResourceView: View {
 
     /// 下载到本地。逐首下载并显示真实进度；失败的会明确告诉家长原因，
     /// 而不是像以前一样不管成功失败都弹「下载完成」。
+    ///
+    /// 文件夹在这里被**展开成音频清单**再逐个下：进度、校验、断点、暂停/取消
+    /// 全部沿用单文件那一套，不需要另造一套"文件夹下载器"。
     private func download(_ items: [NetdiskFile]) async {
         guard !items.isEmpty else { return }
+
+        var targets: [NetdiskFile] = []
+        for item in items {
+            if item.isDir {
+                let inner = await app.audioFiles(inFolder: item.path)
+                if inner.isEmpty {
+                    app.toast("「\(item.name)」里没有可下载的音频")
+                    continue
+                }
+                targets += inner
+            } else {
+                targets.append(item)
+            }
+        }
+        guard !targets.isEmpty else { return }
+
         var success = 0
+        var cancelled = 0
+        var skippedPaused = false
         var failure = ""
-        for file in items {
+
+        for (index, file) in targets.enumerated() {
+            if targets.count > 1 { folderRun = FolderRun(done: index, total: targets.count) }
             do {
                 _ = try await app.localFileURL(forFile: file)
                 success += 1
+            } catch let error as AudioCacheError where error.isUserAction {
+                if error == .paused {
+                    // 用户按了暂停：整个批次停下来，剩下的让他自己决定何时继续
+                    skippedPaused = true
+                    break
+                }
+                cancelled += 1
             } catch {
                 let message = AppState.friendlyMessage(error)
                 if failure.isEmpty { failure = "「\(file.name)」\(message)" }
             }
         }
+        folderRun = nil
         selection.removeAll()
         multiSelect = false
-        if success > 0 && failure.isEmpty {
+
+        if skippedPaused {
+            app.toast("已暂停，可在「下载中」里继续（会从断点接着下）")
+        } else if success > 0 && failure.isEmpty && cancelled == 0 {
             app.toast("已下载 \(success) 首，去「已下载」里加入听单或计划")
         } else if success > 0 {
             app.toast("下载 \(success) 首成功；\(failure)")
+        } else if cancelled > 0, failure.isEmpty {
+            app.toast("已取消下载")
+        } else if failure.isEmpty {
+            app.toast("没有下载任何音频")
         } else {
             app.toast("下载失败：\(failure)")
         }
@@ -777,56 +988,92 @@ struct DownloadListView: View {
         return true
     }
 
+    /// 按「网盘里的文件夹」分组：下载多了才不会变成一条几百项的流水账。
+    /// 分组用 remotePath 算，所以旧版平铺下载的文件也会落到正确的文件夹里。
+    private var grouped: [(folder: String, tracks: [Track])] {
+        let groups = Dictionary(grouping: downloaded) { app.folderLabel(for: $0) }
+        return groups.keys.sorted().map { key in
+            let items = (groups[key] ?? []).sorted {
+                $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+            return (folder: key, tracks: items)
+        }
+    }
+
     private var list: some View {
         List {
-            ForEach(downloaded) { track in
-                let chosen = selection.contains(track.id)
-                HStack(spacing: 10) {
-                    if editing {
-                        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 20))
-                            .foregroundStyle(chosen ? Palette.primary : Palette.textSub)
+            ForEach(grouped, id: \.folder) { group in
+                Section {
+                    ForEach(group.tracks) { track in
+                        row(track)
                     }
-                    Image(systemName: "music.note").foregroundStyle(Palette.mintDark)
-                    VStack(alignment: .leading, spacing: 2) {
-                        FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
-                        HStack(spacing: 5) {
-                            FitText(text: String(format: "%.1f MB",
-                                    Double(NetdiskService.fileSizeOnDisk(fileName: track.localFileName ?? "")) / 1024 / 1024),
-                                    font: .system(size: 11), color: Palette.textSub, lines: 1)
-                            if app.isTrackInAnyPlaylist(track.id) { tag("已在听单", Palette.sky, Palette.skyLight) }
-                            if app.isTrackInAnyPlan(track.id) { tag("已在计划", Palette.purple, Palette.purpleLight) }
+                    .onDelete { offsets in
+                        for index in offsets where index < group.tracks.count {
+                            app.deleteDownload(group.tracks[index])
                         }
                     }
-                    Spacer(minLength: 4)
-                    if !editing {
-                        Button {
-                            Task { await app.play(trackID: track.id, queue: downloaded.map { $0.id }, queueName: "已下载") }
-                        } label: {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 22))
-                                .foregroundStyle(Palette.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("播放")
+                } header: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Palette.sun)
+                        Text(group.folder)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Palette.textSub)
+                        Text("\(group.tracks.count) 首")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.textSub.opacity(0.75))
+                        Spacer(minLength: 0)
                     }
+                    .textCase(nil)
                 }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard editing else { return }
-                    if chosen { selection.remove(track.id) } else { selection.insert(track.id) }
-                }
-                .onLongPressGesture(minimumDuration: 0.35) {
-                    editing = true
-                    selection.insert(track.id)
-                }
-            }
-            .onDelete { offsets in
-                for i in offsets where i < downloaded.count { app.deleteDownload(downloaded[i]) }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+    }
+
+    private func row(_ track: Track) -> some View {
+        let chosen = selection.contains(track.id)
+        return HStack(spacing: 10) {
+            if editing {
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(chosen ? Palette.primary : Palette.textSub)
+            }
+            Image(systemName: "music.note").foregroundStyle(Palette.mintDark)
+            VStack(alignment: .leading, spacing: 2) {
+                FitText(text: track.title, font: .system(size: 13, weight: .semibold), lines: 1)
+                HStack(spacing: 5) {
+                    FitText(text: String(format: "%.1f MB",
+                            Double(NetdiskService.fileSizeOnDisk(fileName: track.localFileName ?? "")) / 1024 / 1024),
+                            font: .system(size: 11), color: Palette.textSub, lines: 1)
+                    if app.isTrackInAnyPlaylist(track.id) { tag("已在听单", Palette.sky, Palette.skyLight) }
+                    if app.isTrackInAnyPlan(track.id) { tag("已在计划", Palette.purple, Palette.purpleLight) }
+                }
+            }
+            Spacer(minLength: 4)
+            if !editing {
+                Button {
+                    Task { await app.play(trackID: track.id, queue: downloaded.map { $0.id }, queueName: "已下载") }
+                } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Palette.primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("播放")
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard editing else { return }
+            if chosen { selection.remove(track.id) } else { selection.insert(track.id) }
+        }
+        .onLongPressGesture(minimumDuration: 0.35) {
+            editing = true
+            selection.insert(track.id)
+        }
     }
 
     private func tag(_ text: String, _ color: Color, _ background: Color) -> some View {

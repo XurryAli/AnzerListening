@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 struct PlanView: View {
     @EnvironmentObject var app: AppState
@@ -103,6 +104,8 @@ struct PlanView: View {
 struct PlanCardView: View {
     @EnvironmentObject var app: AppState
     @Query private var allTracks: [Track]
+    /// 正在被长按拖动的那一条「今天要听」
+    @State private var draggingEntryID: String?
 
     let summary: PlanSummary
     var onEdit: () -> Void
@@ -243,6 +246,29 @@ struct PlanCardView: View {
             if let snap = todaySnapshot, !snap.entries.isEmpty {
                 ForEach(snap.entries) { entry in
                     todayRow(entry)
+                        .opacity(draggingEntryID == entry.id ? 0.55 : 1)
+                        // 长按（onDrag 天然是长按启动）即可拖动排序
+                        .onDrag {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            draggingEntryID = entry.id
+                            return NSItemProvider(object: entry.id as NSString)
+                        }
+                        .onDrop(of: [UTType.text], delegate: TodayEntryDropDelegate(
+                            targetID: entry.id,
+                            draggingID: $draggingEntryID,
+                            move: { source, target in
+                                guard let snap = todaySnapshot,
+                                      let from = snap.entries.firstIndex(where: { $0.id == source }),
+                                      let to = snap.entries.firstIndex(where: { $0.id == target }),
+                                      from != to else { return }
+                                app.moveTodayTasks(planID: summary.id, from: from, to: to)
+                            }
+                        ))
+                }
+                if snap.entries.count > 1 {
+                    FitText(text: "长按任意一条可拖动调整播放顺序",
+                            font: .system(size: 10), color: Palette.textSub.opacity(0.75), lines: 1)
+                        .padding(.top, 2)
                 }
             } else {
                 FitText(text: summary.isPaused ? "计划已暂停，恢复后今天的内容会重新出现" : "今天没有安排内容",
@@ -513,5 +539,29 @@ struct PlanCardView: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(color.opacity(0.12))
             .clipShape(Capsule())
+    }
+}
+
+
+// MARK: - 「今天要听」拖动排序
+//
+// 这块列表在自绘卡片 + ScrollView 里，没有 List 的编辑态可用，
+// 所以走 `onDrag` / `onDrop`：系统本来就是"长按拿起"，正好对上"长按排序"的手感。
+// 松手时落在哪一条上，就插到那一条的位置 —— 比"上下各挪一格"更好对准。
+
+struct TodayEntryDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    let move: (String, String) -> Void
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer { draggingID = nil }
+        guard let source = draggingID, source != targetID else { return false }
+        move(source, targetID)
+        return true
     }
 }

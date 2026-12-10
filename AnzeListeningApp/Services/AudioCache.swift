@@ -33,6 +33,8 @@ final class AudioCache: ObservableObject {
     @Published private(set) var progress: [String: Double] = [:]
     /// 正在下载的文件名集合
     @Published private(set) var downloading: Set<String> = []
+    /// 已暂停的下载：相对路径 → 停下时的进度（「下载中」里显示成可继续的条目）
+    @Published private(set) var paused: [String: Double] = [:]
 
     private let logger = Logger(subsystem: "com.anze.listening", category: "cache")
 
@@ -40,8 +42,18 @@ final class AudioCache: ObservableObject {
     private var inFlight: [String: Task<CachedAudio, Error>] = [:]
     /// 进度观察者：后加入的调用方也能收到同一个下载的进度
     private var observers: [String: [UUID: (Double) -> Void]] = [:]
+    /// 当前正在跑的下载器（暂停/取消要能找到它）
+    private var downloaders: [String: FileDownloader] = [:]
+    /// 断点续传数据：暂停时由 URLSession 生成，继续时喂回去
+    private var resumeStore: [String: Data] = [:]
 
     // MARK: - 目录
+    //
+    // 落盘结构和网盘目录**一一对应**，下载多了才不会全堆在一起：
+    //   /apps/安泽听力宝/Unit 1/a.mp3  →  Documents/Audio/Unit 1/a.mp3
+    //   /apps/安泽听力宝/Unit 1/补充/b.mp3 →  Documents/Audio/Unit 1/补充/b.mp3
+    // 顶层文件仍然是 Documents/Audio/a.mp3，和旧版完全一致 ——
+    // 历史下载留在原地也能照常读（见 `cachedFileURL` 的平铺兜底）。
 
     /// Documents/Audio（与「已下载」页共用，卸载重装前一直有效）
     nonisolated static var directory: URL {
@@ -53,7 +65,56 @@ final class AudioCache: ObservableObject {
         try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
     }
 
-    /// 由标题推断一个安全的本地文件名（保留扩展名，默认 mp3）
+    /// 统一成"相对 Documents/Audio 的路径"：
+    /// `Track.localFileName` 存的是 `Audio/Unit 1/a.mp3`，而缓存内部一律用它后面的部分。
+    nonisolated static func relativeName(_ fileName: String) -> String {
+        var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasPrefix("Audio/") { name = String(name.dropFirst("Audio/".count)) }
+        while name.hasPrefix("/") { name.removeFirst() }
+        return name
+    }
+
+    /// 单个目录名的安全化（网盘目录名可能带 `/`、`:` 这类字符）
+    nonisolated static func sanitizeComponent(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let clean = raw.components(separatedBy: invalid)
+            .joined(separator: "_")
+            .trimmingCharacters(in: .whitespaces)
+        if clean.isEmpty || clean == "." || clean == ".." { return "" }
+        return String(clean.prefix(60))
+    }
+
+    /// 网盘绝对路径 → 本地相对路径（含网盘里的子目录）
+    ///
+    /// 只保留 `BaiduConfig.rootPath` **下面**的层级：
+    /// 根目录直接放文件时就是 `a.mp3`（等同旧版），一级子目录是 `Unit 1/a.mp3`。
+    nonisolated static func relativePath(forName name: String, remotePath: String) -> String {
+        let file = fileName(for: name, remotePath: remotePath)
+        var relative = remotePath
+        if relative.hasPrefix(BaiduConfig.rootPath) {
+            relative = String(relative.dropFirst(BaiduConfig.rootPath.count))
+        }
+        let components = relative.split(separator: "/").map(String.init)
+        // 最后一段是文件名本身，它已经由 `fileName(for:)` 生成过了
+        guard components.count > 1 else { return file }
+        let folders = components.dropLast().map(sanitizeComponent).filter { !$0.isEmpty }
+        guard !folders.isEmpty else { return file }
+        return (folders + [file]).joined(separator: "/")
+    }
+
+    /// 本地文件 URL → 相对 Documents/Audio 的路径。
+    /// 给"这次会话已经验过能解码"这类缓存当 key 用 —— 用纯文件名会让
+    /// 两个不同目录下的同名文件互相顶掉。
+    nonisolated static func relativeName(for url: URL) -> String {
+        let base = directory.path
+        let path = url.path
+        guard path.hasPrefix(base) else { return url.lastPathComponent }
+        var relative = String(path.dropFirst(base.count))
+        while relative.hasPrefix("/") { relative.removeFirst() }
+        return relative
+    }
+
+    /// 由标题推断一个安全的本地文件名（保留扩展名，默认 mp3）——**只有文件名，不含目录**
     nonisolated static func fileName(for title: String, remotePath: String? = nil) -> String {
         let source = remotePath?.isEmpty == false ? remotePath! : title
         let ext = (source as NSString).pathExtension.lowercased()
@@ -65,48 +126,85 @@ final class AudioCache: ObservableObject {
         return "\(finalBase).\(safeExt)"
     }
 
+    /// 确保某个相对路径的父目录存在（下载前调用）
+    nonisolated static func ensureFolder(for relative: String) throws {
+        let folder = (relativeName(relative) as NSString).deletingLastPathComponent
+        guard !folder.isEmpty, folder != "." else { return }
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(folder),
+                                                withIntermediateDirectories: true)
+    }
+
+    /// 删完文件顺手清掉变空的目录，避免留下空文件夹
+    nonisolated static func pruneEmptyFolders(under relativeFolder: String) {
+        let folder = relativeName(relativeFolder)
+        guard !folder.isEmpty, folder != "." else { return }
+        var url = directory.appendingPathComponent(folder)
+        while url.path.count > directory.path.count {
+            guard let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path),
+                  contents.isEmpty else { return }
+            try? FileManager.default.removeItem(at: url)
+            url = url.deletingLastPathComponent()
+        }
+    }
+
     // MARK: - 读缓存（无副作用）
 
-    /// 已存在的本地文件（fileName 形如 "Audio/xxx.mp3" 或 "xxx.mp3"）。
+    /// 已存在的本地文件（fileName 形如 "Audio/Unit 1/xxx.mp3" 或 "xxx.mp3"）。
     /// **只判断、不删除**：删文件是下载路径的事，读路径绝不改动磁盘。
     nonisolated func cachedURL(fileName: String) -> URL? {
         AudioCache.cachedFileURL(fileName: fileName)
     }
 
-    /// 同名文件可能的落盘名。
+    /// 同名文件可能的落盘名（**保留目录部分**）。
     /// 下载时会按真实容器把后缀写成 mp3/m4a/flac…，所以查找要愿意换后缀试，
     /// 否则「明明下过，界面却说没下载」。
     nonisolated static func candidateNames(for fileName: String) -> [String] {
-        let name = (fileName as NSString).lastPathComponent
+        let relative = relativeName(fileName)
+        let dir = (relative as NSString).deletingLastPathComponent
+        let name = (relative as NSString).lastPathComponent
         guard !name.isEmpty else { return [] }
+        let join: (String) -> String = { dir.isEmpty || dir == "." ? $0 : "\(dir)/\($0)" }
         let currentExt = (name as NSString).pathExtension.lowercased()
         let base = (name as NSString).deletingPathExtension
-        guard !base.isEmpty else { return [name] }
-        var list = [name]
+        guard !base.isEmpty else { return [join(name)] }
+        var list = [join(name)]
         for ext in AudioFileInspector.candidateExtensions where ext != currentExt {
-            list.append("\(base).\(ext)")
+            list.append(join("\(base).\(ext)"))
         }
         return list
     }
 
+    /// 校验单个候选文件：存在、够大、是音频容器、后缀与真实容器一致
+    nonisolated static func validatedFile(at url: URL) -> URL? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 2048 else { return nil }
+        // 只做初筛（是音频容器、且 iOS 有解码器）。
+        // 能不能真的播出声音，由下载时的 canDecode 与播放前的一次校验决定。
+        guard let info = AudioFileInspector.inspect(url), info.playable else { return nil }
+        // **后缀必须和真实容器一致**：AVFoundation 是按后缀挑 demuxer 的，
+        // 一个装着 m4a 的 "xxx.mp3" 会被判成解码失败（-11800）。
+        // 后缀不对就当没下过，让下载路径按真实容器重存一份。
+        let diskExt = url.pathExtension.lowercased()
+        if info.ext != diskExt, AudioFileInspector.supportedExtensions.contains(info.ext) {
+            return nil
+        }
+        return url
+    }
+
     nonisolated static func cachedFileURL(fileName: String) -> URL? {
-        for name in candidateNames(for: fileName) {
-            let url = directory.appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-            guard size > 2048 else { continue }
-            // 只做初筛（是音频容器、且 iOS 有解码器）。
-            // 能不能真的播出声音，由下载时的 canDecode 与播放前的一次校验决定。
-            guard let info = AudioFileInspector.inspect(url), info.playable else { continue }
-            // **后缀必须和真实容器一致**：AVFoundation 是按后缀挑 demuxer 的，
-            // 一个装着 m4a 的 "xxx.mp3" 会被判成解码失败（-11800）。
-            // 后缀不对就当没下过，让下载路径按真实容器重存一份。
-            let diskExt = url.pathExtension.lowercased()
-            if info.ext != diskExt, AudioFileInspector.supportedExtensions.contains(info.ext) {
-                continue
+        let relative = relativeName(fileName)
+        for name in candidateNames(for: relative) {
+            if let url = validatedFile(at: directory.appendingPathComponent(name)) { return url }
+        }
+        // 兼容旧版：以前所有文件都平铺在 Audio 根下。
+        // 带目录的名字在目录里找不到时，再按纯文件名找一次 ——
+        // 老用户的历史下载不搬家也照样能播。
+        if relative.contains("/") {
+            for name in candidateNames(for: (relative as NSString).lastPathComponent) {
+                if let url = validatedFile(at: directory.appendingPathComponent(name)) { return url }
             }
-            return url
         }
         return nil
     }
@@ -148,15 +246,20 @@ final class AudioCache: ObservableObject {
         return nil
     }
 
-    /// 把真实落盘名里的后缀换成嗅出来的容器后缀（不在支持列表里就保持原样）
+    /// 把真实落盘名里的后缀换成嗅出来的容器后缀（不在支持列表里就保持原样）。
+    /// **目录部分原样保留**，否则刚下到子目录里的文件会被搬到根目录去。
     nonisolated static func resolvedFileName(_ fileName: String, withExtension ext: String?) -> String {
-        let name = (fileName as NSString).lastPathComponent
-        guard let ext, !ext.isEmpty,
-              AudioFileInspector.supportedExtensions.contains(ext) else { return name }
-        if (name as NSString).pathExtension.lowercased() == ext { return name }
-        let base = (name as NSString).deletingPathExtension
-        guard !base.isEmpty else { return name }
-        return "\(base).\(ext)"
+        let relative = relativeName(fileName)
+        let dir = (relative as NSString).deletingLastPathComponent
+        let name = (relative as NSString).lastPathComponent
+        var resolved = name
+        if let ext, !ext.isEmpty,
+           AudioFileInspector.supportedExtensions.contains(ext),
+           (name as NSString).pathExtension.lowercased() != ext {
+            let base = (name as NSString).deletingPathExtension
+            if !base.isEmpty { resolved = "\(base).\(ext)" }
+        }
+        return dir.isEmpty || dir == "." ? resolved : "\(dir)/\(resolved)"
     }
 
     /// 用「删掉再改名」而不是 `replaceItemAt`。
@@ -173,19 +276,32 @@ final class AudioCache: ObservableObject {
     }
 
     nonisolated func remove(fileName: String) {
-        for name in Self.candidateNames(for: fileName) {
+        let relative = Self.relativeName(fileName)
+        var names = Self.candidateNames(for: relative)
+        if relative.contains("/") {
+            // 旧版平铺的那一份也一起删掉，不然"删了但还显示已下载"
+            names += Self.candidateNames(for: (relative as NSString).lastPathComponent)
+        }
+        for name in names {
             try? FileManager.default.removeItem(at: Self.directory.appendingPathComponent(name))
         }
+        Self.pruneEmptyFolders(under: (relative as NSString).deletingLastPathComponent)
     }
 
-    func progressValue(forFile fileName: String) -> Double? { progress[(fileName as NSString).lastPathComponent] }
-    func isDownloadingFile(_ fileName: String) -> Bool { downloading.contains((fileName as NSString).lastPathComponent) }
+    func progressValue(forFile fileName: String) -> Double? {
+        progress[AudioCache.relativeName(fileName)]
+    }
+
+    func isDownloadingFile(_ fileName: String) -> Bool {
+        downloading.contains(AudioCache.relativeName(fileName))
+    }
 
     // MARK: - 下载
 
     /// 确保本地有这份音频；没有就下载。
     /// - Parameters:
-    ///   - fileName: 请求的文件名（不含目录）——**去重与进度都以它为 key**
+    ///   - fileName: 相对 Documents/Audio 的路径（**可含网盘子目录**）——去重与进度都以它为 key，
+    ///               所以同名但不同目录的两首不会互相顶掉。
     ///   - expectedSize: 网盘登记的文件大小（字节）。>0 时用于判断是否下完整。
     ///   - remoteURL: 延迟获取真实下载地址（dlink），只有真要下载时才会调用
     ///   - onProgress: 0...1 进度回调（主线程）。后加入的调用方同样能收到进度。
@@ -196,7 +312,7 @@ final class AudioCache: ObservableObject {
         remoteURL: @escaping @MainActor () async throws -> URL,
         onProgress: ((Double) -> Void)? = nil
     ) async throws -> CachedAudio {
-        let name = (fileName as NSString).lastPathComponent
+        let name = Self.relativeName(fileName)
 
         if let cached = cachedURL(fileName: name) {
             return CachedAudio(url: cached, fileName: cached.lastPathComponent)
@@ -224,16 +340,57 @@ final class AudioCache: ObservableObject {
         for (_, callback) in observers[name] ?? [:] { callback(value) }
     }
 
+    // MARK: - 暂停 / 取消
+    //
+    // 下载是"一次请求一个文件"的长任务，用户随时可能想停一下。
+    // 暂停会把已下好的部分留在系统的 resume data 里，继续时从断点接上；
+    // 取消则是彻底放弃，进度归零、断点数据也丢掉。
+
+    /// 暂停某一路下载（保留断点）
+    func pauseDownload(_ fileName: String) {
+        let name = Self.relativeName(fileName)
+        guard let downloader = downloaders[name] else { return }
+        downloader.pause()
+    }
+
+    /// 取消正在下载的一路（进度归零，不留断点）
+    func cancelDownload(_ fileName: String) {
+        let name = Self.relativeName(fileName)
+        if let downloader = downloaders[name] {
+            downloader.cancel()
+        }
+        resumeStore[name] = nil
+        paused[name] = nil
+        progress[name] = nil
+    }
+
+    /// 丢弃一条"已暂停"的记录（不下载了，也不要断点了）
+    func discardPaused(_ fileName: String) {
+        let name = Self.relativeName(fileName)
+        resumeStore[name] = nil
+        paused[name] = nil
+        progress[name] = nil
+    }
+
+    /// 是否有一份可以续传的断点（上层决定「继续」按钮的文案时用）
+    func hasResumeData(_ fileName: String) -> Bool {
+        resumeStore[Self.relativeName(fileName)] != nil
+    }
+
     private func performDownload(
         fileName: String,
         expectedSize: Int64,
         remoteURL: @escaping @MainActor () async throws -> URL
     ) async throws -> CachedAudio {
         try ensureDirectory()
+        // 目标可能在网盘子目录里，先把它建出来
+        try Self.ensureFolder(for: fileName)
         progress[fileName] = 0
         downloading.insert(fileName)
+        paused[fileName] = nil
         defer {
             downloading.remove(fileName)
+            downloaders[fileName] = nil
             progress[fileName] = nil
         }
 
@@ -247,7 +404,10 @@ final class AudioCache: ObservableObject {
             // **绝不动已经存在的正式文件**（它可能正是家长已经下好、正在播的那一份）。
             let staging = Self.directory.appendingPathComponent(".\(UUID().uuidString).part")
             do {
-                try await runDownload(remote: remote, dest: staging, fileName: fileName, headers: headers)
+                // 暂停过的那一路优先走断点续传
+                try await runDownload(remote: remote, dest: staging, fileName: fileName,
+                                      headers: headers, resumeData: resumeStore[fileName])
+                resumeStore[fileName] = nil
                 if let problem = Self.validate(staging, expectedSize: expectedSize) {
                     lastError = problem
                     try? FileManager.default.removeItem(at: staging)
@@ -278,8 +438,19 @@ final class AudioCache: ObservableObject {
                 logger.info("下载完成：\(finalName, privacy: .public)，时长 \(verdict.duration, privacy: .public) 秒")
                 return CachedAudio(url: dest, fileName: finalName)
             } catch {
-                lastError = error
                 try? FileManager.default.removeItem(at: staging)
+                // 暂停 / 取消是用户动作，不是"失败"：
+                // 立刻退出，不去试第二个 header，也不把它报成下载错误。
+                if let cacheError = error as? AudioCacheError, cacheError.isUserAction {
+                    if cacheError == .paused {
+                        // 进度被 defer 清掉之前先记下来，「下载中」要显示"停在 62%"
+                        paused[fileName] = progress[fileName] ?? 0
+                    } else {
+                        resumeStore[fileName] = nil
+                    }
+                    throw cacheError
+                }
+                lastError = error
                 logger.error("下载失败：\(error.localizedDescription, privacy: .public)")
             }
         }
@@ -300,23 +471,38 @@ final class AudioCache: ObservableObject {
         remote: URL,
         dest: URL,
         fileName: String,
-        headers: [String: String]
+        headers: [String: String],
+        resumeData: Data?
     ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let downloader = FileDownloader(
-                remote: remote,
-                destination: dest,
-                headers: headers,
-                onProgress: { [weak self] value in
-                    Task { @MainActor in self?.notify(fileName, value) }
-                },
-                completion: { result in
-                    continuation.resume(with: result)
-                }
-            )
-            downloader.start()
-            // 保持引用到下载结束（否则会被提前释放）
-            self.keepers.append(downloader)
+        // 下载器要在 continuation 外面拿得到，暂停时才收得回断点数据
+        var box: FileDownloader?
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let downloader = FileDownloader(
+                    remote: remote,
+                    destination: dest,
+                    headers: headers,
+                    resumeData: resumeData,
+                    onProgress: { [weak self] value in
+                        Task { @MainActor in self?.notify(fileName, value) }
+                    },
+                    completion: { result in
+                        continuation.resume(with: result)
+                    }
+                )
+                box = downloader
+                self.downloaders[fileName] = downloader
+                downloader.start()
+                // 保持引用到下载结束（否则会被提前释放）
+                self.keepers.append(downloader)
+            }
+        } catch {
+            // 暂停时把断点数据留给下一次 continue
+            if let cacheError = error as? AudioCacheError, cacheError == .paused,
+               let data = box?.resumeData {
+                resumeStore[fileName] = data
+            }
+            throw error
         }
         keepers.removeAll { !$0.isRunning }
     }
@@ -325,7 +511,7 @@ final class AudioCache: ObservableObject {
     private var keepers: [FileDownloader] = []
 }
 
-enum AudioCacheError: LocalizedError {
+enum AudioCacheError: LocalizedError, Equatable {
     case invalidFile
     case notAudio
     case unsupportedFormat(String)
@@ -333,6 +519,16 @@ enum AudioCacheError: LocalizedError {
     case truncated(got: Int64, expected: Int64)
     case http(Int)
     case cancelled
+    /// 用户点了暂停。不是错误，调用方不该弹"下载失败"
+    case paused
+
+    /// 是不是用户主动停的（暂停 / 取消）
+    var isUserAction: Bool {
+        switch self {
+        case .paused, .cancelled: return true
+        default: return false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -351,6 +547,7 @@ enum AudioCacheError: LocalizedError {
             if code == 401 { return "网盘登录已过期，请重新连接百度网盘" }
             return "服务器返回 \(code)"
         case .cancelled: return "已取消下载"
+        case .paused: return "已暂停下载"
         }
     }
 }
@@ -361,10 +558,15 @@ enum AudioCacheError: LocalizedError {
 /// 之前手写 data task 在跨域 302 时会丢 header，表现就是"一直下载超时"。
 /// 另外在 `willPerformHTTPRedirection` 里把鉴权 header 重新注入到跳转请求上，
 /// 这是百度 CDN 能真正下到文件的关键。
+///
+/// 暂停：`cancel(byProducingResumeData:)` 让系统把已下好的部分做成 resume data，
+/// 继续时 `downloadTask(withResumeData:)` 从断点接上。
+/// 百度 dlink 有时效性，续传请求可能被 403 —— 这时自动退回"从头下一次"，不会卡死。
 final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let remote: URL
     private let destination: URL
     private let headers: [String: String]
+    private let initialResumeData: Data?
     private let onProgress: (Double) -> Void
     private let completion: (Result<Void, Error>) -> Void
 
@@ -372,17 +574,27 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     private var task: URLSessionDownloadTask?
     private var finished = false
     private var statusCode = 0
+    /// 这次中止是"用户按了暂停"（要留断点），而不是"取消"
+    private var pausedIntent = false
+    private var usedResumeData = false
+    private var didRetryFresh = false
+
+    /// 暂停时交给上层的断点数据（nil = 服务端不支持续传，只能从头来）
+    private(set) var resumeData: Data?
 
     var isRunning: Bool { !finished }
 
     init(remote: URL,
          destination: URL,
          headers: [String: String],
+         resumeData: Data? = nil,
          onProgress: @escaping (Double) -> Void,
          completion: @escaping (Result<Void, Error>) -> Void) {
         self.remote = remote
         self.destination = destination
         self.headers = headers
+        self.initialResumeData = resumeData
+        self.resumeData = resumeData
         self.onProgress = onProgress
         self.completion = completion
         super.init()
@@ -401,6 +613,17 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     }
 
     func start() {
+        if let data = initialResumeData, !data.isEmpty {
+            usedResumeData = true
+            let task = session.downloadTask(withResumeData: data)
+            self.task = task
+            task.resume()
+            return
+        }
+        startFresh()
+    }
+
+    private func startFresh() {
         var request = URLRequest(url: remote)
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         request.timeoutInterval = 60
@@ -410,9 +633,26 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         task.resume()
     }
 
+    /// 取消：彻底放弃，不留断点
     func cancel() {
+        guard !finished else { return }
+        pausedIntent = false
         task?.cancel()
         finish(.failure(AudioCacheError.cancelled))
+    }
+
+    /// 暂停：留断点，等 `finish` 之后由上层把 `resumeData` 存起来
+    func pause() {
+        guard !finished, let task else {
+            finish(.failure(AudioCacheError.paused))
+            return
+        }
+        pausedIntent = true
+        task.cancel(byProducingResumeData: { [weak self] data in
+            guard let self else { return }
+            self.resumeData = data
+            self.finish(.failure(AudioCacheError.paused))
+        })
     }
 
     // MARK: - URLSessionDownloadDelegate
@@ -423,6 +663,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
                     totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
         guard !finished, totalBytesExpectedToWrite > 0 else { return }
+        // 续传时 totalBytesWritten 已经包含之前下好的部分，进度是连续的
         let value = min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
         onProgress(value)
     }
@@ -441,6 +682,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         // destination 现在是调用方给定的**独立临时文件**（.uuid.part），
         // 校验与替换成正式文件由 AudioCache 负责，这里只负责把数据落到位。
         do {
+            try Self.ensureParentDirectory(of: destination)
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
             }
@@ -468,6 +710,21 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard !finished else { return }
         if let error {
+            // 用户按了暂停：等 `cancel(byProducingResumeData:)` 的回调来收尾，
+            // 这里直接返回，否则会把"暂停"报成"取消"，断点就丢了。
+            if (error as NSError).code == NSURLErrorCancelled {
+                if pausedIntent { return }
+                finish(.failure(AudioCacheError.cancelled))
+                return
+            }
+            // 断点续传失败（dlink 过期 / 服务端不支持 Range）→ 从头再下一次
+            if usedResumeData, !didRetryFresh {
+                usedResumeData = false
+                didRetryFresh = true
+                resumeData = nil
+                startFresh()
+                return
+            }
             finish(.failure(error))
         } else if statusCode == 0,
                   let http = task.response as? HTTPURLResponse,
@@ -476,6 +733,13 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         } else {
             // didFinishDownloadingTo 已经处理过；这里兜底
             finish(.success(()))
+        }
+    }
+
+    private static func ensureParentDirectory(of url: URL) throws {
+        let folder = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
     }
 

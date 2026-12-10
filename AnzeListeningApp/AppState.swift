@@ -86,15 +86,34 @@ enum DayMark {
     case none, pending, done
 }
 
+/// 一路下载的来源信息。只活在内存里：够用来"继续下载"（重新取一次 dlink），
+/// 重启后丢掉也无所谓 —— 没下完的文件本来就还不算已下载。
+struct DownloadSource {
+    let name: String        // 网盘里的文件名
+    let path: String        // 网盘绝对路径
+    let fsID: String        // 取下载链接要用
+    let size: Int64         // 校验完整性要用
+}
+
 /// 一条"正在下载"的记录（资源页「下载中」列表的模型）
 struct DownloadProgressItem: Identifiable, Equatable {
+    /// 相对 Documents/Audio 的路径，形如 "Unit 1/a.mp3"（唯一标识，也是进度表的 key）
     let name: String
     let progress: Double
     var id: String { name }
-    /// 去掉扩展名的标题，列表里比文件名好读
+
+    private var baseName: String { (name as NSString).lastPathComponent }
+
+    /// 去掉目录与扩展名的标题，列表里比文件名好读
     var title: String {
-        let value = (name as NSString).deletingPathExtension
-        return value.isEmpty ? name : value
+        let value = (baseName as NSString).deletingPathExtension
+        return value.isEmpty ? baseName : value
+    }
+
+    /// 所在的网盘文件夹（根目录为空串）
+    var folder: String {
+        let dir = (name as NSString).deletingLastPathComponent
+        return dir == "." ? "" : dir
     }
 }
 
@@ -139,6 +158,9 @@ final class AppState: ObservableObject {
     private var pendingSeconds: [UUID: TimeInterval] = [:]
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
+    /// 每路下载的来源（暂停后"继续"要用它重新取 dlink）。内存态，重启即失效 ——
+    /// 没下完的文件本来也不会被当成"已下载"，重启后重新点下载即可。
+    private var downloadSources: [String: DownloadSource] = [:]
 
     // MARK: 查询缓存
     //
@@ -206,6 +228,7 @@ final class AppState: ObservableObject {
         repairLegacyEbbinghaus()
         refreshTodayTasks()
         loadDailySeconds()
+        migrateDownloadsIntoFolders()
         restoreLastSession()
 
         audio.onSleepTimerFired = { [weak self] in
@@ -490,6 +513,30 @@ final class AppState: ObservableObject {
         let today = DateUtil.startOfDay(Date())
         let pid = plan.id
 
+        // 当天的任务记录（有就按它的 `order` 排 —— 家长长按拖动改的就是这个字段）
+        var storedByKey: [String: [DailyTaskItem]] = [:]
+        for task in allTaskItems() where task.planID == pid {
+            storedByKey[task.dateKey, default: []].append(task)
+        }
+        let ordered: ([DailyTaskItem]) -> [DailyTaskItem] = { list in
+            list.sorted { a, b in
+                if a.isCarryOver != b.isCarryOver { return !a.isCarryOver }
+                return a.order < b.order
+            }
+        }
+        /// 已落库的任务 → 条目。**id 用任务自己的 UUID**，
+        /// 这样拖动时身份稳定（用 "天-序号" 的话，一改顺序 id 就全变了）。
+        let entryFromTask: (DailyTaskItem, Bool) -> PlanEntrySnapshot = { item, future in
+            PlanEntrySnapshot(
+                id: item.id.uuidString,
+                title: self.title(of: item.trackID),
+                isNew: item.isNew,
+                stage: item.stage,
+                status: item.status,
+                isFuture: future
+            )
+        }
+
         if plan.mode == .ebbinghaus {
             let desc = FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.planID == pid })
             let items = (try? context.fetch(desc)) ?? []
@@ -501,46 +548,83 @@ final class AppState: ObservableObject {
             return buckets.keys.compactMap { key -> PlanDaySnapshot? in
                 guard let list = buckets[key], let first = list.first else { return nil }
                 let dayIndex = DateUtil.daysBetween(start, first.dueDate) + 1
-                let entries = list.sorted { a, b in
-                    if a.isNew != b.isNew { return !a.isNew }
-                    return a.stageRaw < b.stageRaw
-                }.map { item in
-                    PlanEntrySnapshot(
-                        id: item.id.uuidString,
-                        title: title(of: item.trackID),
-                        isNew: item.isNew,
-                        stage: item.stageRaw,
-                        status: Self.taskStatus(from: item.status),
-                        isFuture: DateUtil.startOfDay(item.dueDate) > today
-                    )
+                let date = DateUtil.startOfDay(first.dueDate)
+                let isFuture = date > today
+                let stored = ordered(storedByKey[key] ?? [])
+                let entries: [PlanEntrySnapshot]
+                if stored.isEmpty {
+                    entries = list.sorted { a, b in
+                        if a.isNew != b.isNew { return !a.isNew }
+                        return a.stageRaw < b.stageRaw
+                    }.map { item in
+                        PlanEntrySnapshot(
+                            id: item.id.uuidString,
+                            title: self.title(of: item.trackID),
+                            isNew: item.isNew,
+                            stage: item.stageRaw,
+                            status: Self.taskStatus(from: item.status),
+                            isFuture: isFuture
+                        )
+                    }
+                } else {
+                    entries = stored.map { entryFromTask($0, isFuture) }
                 }
-                return PlanDaySnapshot(dayIndex: dayIndex, date: DateUtil.startOfDay(first.dueDate), entries: entries)
+                return PlanDaySnapshot(dayIndex: dayIndex, date: date, entries: entries)
             }
             .sorted { $0.dayIndex < $1.dayIndex }
         }
 
         let dayDesc = FetchDescriptor<PlanDay>(predicate: #Predicate { $0.planID == pid })
         let days = ((try? context.fetch(dayDesc)) ?? []).sorted { $0.dayIndex < $1.dayIndex }
-        var storedByKey: [String: [DailyTaskItem]] = [:]
-        for task in allTaskItems() where task.planID == pid {
-            storedByKey[task.dateKey, default: []].append(task)
-        }
         return days.map { day in
             let date = DateUtil.dateForDay(day.dayIndex, startDate: plan.startDate)
-            let stored = storedByKey[DateUtil.key(date)] ?? []
-            let entries = day.trackIDs.enumerated().map { idx, tid -> PlanEntrySnapshot in
-                let hit = stored.first { $0.trackID == tid }
-                return PlanEntrySnapshot(
-                    id: "\(day.id.uuidString)-\(idx)",
-                    title: title(of: tid),
-                    isNew: true,
-                    stage: 0,
-                    status: hit?.status ?? .pending,
-                    isFuture: DateUtil.startOfDay(date) > today
-                )
+            let isFuture = DateUtil.startOfDay(date) > today
+            let stored = ordered(storedByKey[DateUtil.key(date)] ?? [])
+            var entries: [PlanEntrySnapshot]
+            if stored.isEmpty {
+                entries = day.trackIDs.enumerated().map { idx, tid in
+                    PlanEntrySnapshot(
+                        id: "\(day.id.uuidString)-\(idx)",
+                        title: self.title(of: tid),
+                        isNew: true,
+                        stage: 0,
+                        status: .pending,
+                        isFuture: isFuture
+                    )
+                }
+            } else {
+                // 有任务记录就以记录为准：顺序、状态都跟「今天要听」的拖动一致
+                entries = stored.map { entryFromTask($0, isFuture) }
+                // 编排里有、但还没生成任务记录的（极少见）按原顺序补在后面
+                let covered = Set(stored.map { $0.trackID })
+                entries += day.trackIDs.filter { !covered.contains($0) }.map { tid in
+                    PlanEntrySnapshot(id: "\(day.id.uuidString)-\(tid.uuidString)",
+                                      title: self.title(of: tid),
+                                      isNew: true, stage: 0, status: .pending, isFuture: isFuture)
+                }
             }
             return PlanDaySnapshot(dayIndex: day.dayIndex, date: DateUtil.startOfDay(date), entries: entries)
         }
+    }
+
+    /// 「今天要听」长按拖动之后保存新顺序。
+    ///
+    /// 只改 `DailyTaskItem.order`：首页分组、今日播放队列、计划页「今天要听」读的是同一个字段，
+    /// 改一处三处都跟着变。手动编排的 `PlanDay.trackIDs` 不用动 ——
+    /// 今天的任务记录已经生成，重新生成时才会读编排，而重排只发生在"今天"。
+    func moveTodayTasks(planID: UUID, from source: Int, to destination: Int) {
+        guard let context else { return }
+        let key = DateUtil.key(Date())
+        var items = taskItems(dateKey: key, planID: planID).sorted { a, b in
+            if a.isCarryOver != b.isCarryOver { return !a.isCarryOver }
+            return a.order < b.order
+        }
+        guard source >= 0, source < items.count else { return }
+        let moved = items.remove(at: source)
+        items.insert(moved, at: min(max(destination, 0), items.count))
+        for (index, item) in items.enumerated() { item.order = index }
+        try? context.save()
+        invalidateCaches()
     }
 
     private static func taskStatus(from status: ReviewStatus) -> TaskStatus {
@@ -1125,6 +1209,49 @@ final class AppState: ObservableObject {
         try? context.save()
     }
 
+    /// 把旧版平铺在 Audio 根目录的文件，搬进对应的网盘文件夹。
+    ///
+    /// 只做"没目录的旧文件"：新下载已经直接落在子目录里（见 `AudioCache.relativePath`）。
+    /// 搬不动就留着 —— 读缓存有平铺兜底，播放不受影响，下次启动再试。
+    private func migrateDownloadsIntoFolders() {
+        guard let context else { return }
+        let tracks = (try? context.fetch(FetchDescriptor<Track>())) ?? []
+        var moved = 0
+        for track in tracks {
+            guard let local = track.localFileName else { continue }
+            let relative = AudioCache.relativeName(local)
+            // 已经在子目录里 / 名字里没目录 → 不用搬
+            guard !relative.contains("/") else { continue }
+            guard let source = AudioCache.cachedFileURL(fileName: relative) else { continue }
+            // 后缀必须跟着**磁盘上真实那份**走：网盘登记的是 mp3，实际下到的可能是 m4a
+            let target = AudioCache.resolvedFileName(
+                AudioCache.relativePath(forName: track.title, remotePath: track.remotePath),
+                withExtension: source.pathExtension
+            )
+            guard target != relative else { continue }
+            do {
+                try AudioCache.ensureFolder(for: target)
+                let destination = AudioCache.directory.appendingPathComponent(target)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    // 目标已经有一份了（重复下载过），旧的那份直接丢掉
+                    try? FileManager.default.removeItem(at: source)
+                } else {
+                    try FileManager.default.moveItem(at: source, to: destination)
+                }
+                track.localFileName = "Audio/" + target
+                moved += 1
+            } catch {
+                logger.error("本地文件归位失败：\(relative, privacy: .public)")
+            }
+        }
+        if moved > 0 {
+            try? context.save()
+            invalidateCaches()
+            verifiedFiles.removeAll()
+            logger.info("已把 \(moved) 个本地文件归入网盘目录")
+        }
+    }
+
     // MARK: - 播放控制
 
     /// 播放 / 暂停的统一入口（播放条、播放页大键、播放列表行都走这里）。
@@ -1246,7 +1373,11 @@ final class AppState: ObservableObject {
         guard let fsID = track.fsID, !fsID.isEmpty else {
             throw NetdiskError.api("缺少网盘标识，请从资源库重新添加")
         }
-        let fileName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
+        let fileName = AudioCache.relativePath(forName: track.title, remotePath: track.remotePath)
+        downloadSources[fileName] = DownloadSource(name: (track.remotePath as NSString).lastPathComponent,
+                                                   path: track.remotePath,
+                                                   fsID: fsID,
+                                                   size: track.fileSize)
         let netdisk = self.netdisk
         let cachedAudio = try await cache.ensureLocal(
             fileName: fileName,
@@ -1264,7 +1395,9 @@ final class AppState: ObservableObject {
 
     /// 资源库试听用：把网盘文件落到本地再播，行为和正式播放一致。
     func localFileURL(forFile file: NetdiskFile, onProgress: ((Double) -> Void)? = nil) async throws -> URL {
-        let fileName = AudioCache.fileName(for: file.name, remotePath: file.path)
+        let fileName = AudioCache.relativePath(forName: file.name, remotePath: file.path)
+        downloadSources[fileName] = DownloadSource(name: file.name, path: file.path,
+                                                   fsID: file.id, size: file.size)
         if let cached = cache.cachedURL(fileName: fileName) {
             if await verifyLocalFile(cached) { return cached }
             cache.remove(fileName: fileName)
@@ -1285,7 +1418,8 @@ final class AppState: ObservableObject {
 
     /// 让系统解码器真的打开一次；同一份文件一个会话只验一次。
     private func verifyLocalFile(_ url: URL) async -> Bool {
-        let key = url.lastPathComponent
+        // key 用相对路径：同名文件可能在不同网盘目录下（Unit 1/a.mp3 与 Unit 2/a.mp3）
+        let key = AudioCache.relativeName(for: url)
         if verifiedFiles.contains(key) { return true }
         let verdict = await AudioFileInspector.canDecode(url)
         if verdict.ok {
@@ -1298,7 +1432,7 @@ final class AppState: ObservableObject {
 
     /// 某个网盘文件当前是否正在下载（读全局进度，和播放条共用同一个来源）
     func downloadProgress(forFile file: NetdiskFile) -> Double? {
-        cache.progressValue(forFile: AudioCache.fileName(for: file.name, remotePath: file.path))
+        cache.progressValue(forFile: AudioCache.relativePath(forName: file.name, remotePath: file.path))
     }
 
     /// 后台预取下一首，熏听切歌不用等
@@ -1308,12 +1442,12 @@ final class AppState: ObservableObject {
         guard let track = self.track(byID: next) else { return }
         if let name = track.localFileName, cache.cachedURL(fileName: name) != nil {
             // 只有本会话已验证过能解码的文件才跳过预取；没验过的顺手验一遍
-            if verifiedFiles.contains((name as NSString).lastPathComponent) { return }
+            if verifiedFiles.contains(AudioCache.relativeName(name)) { return }
             Task { @MainActor in _ = try? await self.localFileURL(trackID: next) }
             return
         }
         guard track.fsID?.isEmpty == false else { return }
-        let nextName = AudioCache.fileName(for: track.title, remotePath: track.remotePath)
+        let nextName = AudioCache.relativePath(forName: track.title, remotePath: track.remotePath)
         guard !cache.isDownloadingFile(nextName) else { return }
         Task { @MainActor in _ = try? await self.localFileURL(trackID: next) }
     }
@@ -1520,7 +1654,93 @@ final class AppState: ObservableObject {
         cache.downloading.map { name in
             DownloadProgressItem(name: name, progress: cache.progress[name] ?? 0)
         }
-        .sorted { $0.progress > $1.progress }
+        .sorted { a, b in
+            if a.folder != b.folder { return a.folder < b.folder }
+            return a.name < b.name
+        }
+    }
+
+    /// 已暂停的下载（保留断点，可以继续或彻底取消）
+    var pausedDownloads: [DownloadProgressItem] {
+        cache.paused.map { name, value in
+            DownloadProgressItem(name: name, progress: value)
+        }
+        .sorted { a, b in
+            if a.folder != b.folder { return a.folder < b.folder }
+            return a.name < b.name
+        }
+    }
+
+    /// 暂停一路下载（保留断点）
+    func pauseDownload(_ item: DownloadProgressItem) {
+        cache.pauseDownload(item.name)
+    }
+
+    /// 取消正在下载的一路（进度归零，不留断点）
+    func cancelDownload(_ item: DownloadProgressItem) {
+        cache.cancelDownload(item.name)
+        downloadSources[item.name] = nil
+        toast("已取消「\(item.title)」")
+    }
+
+    /// 彻底丢掉一条已暂停记录
+    func discardPausedDownload(_ item: DownloadProgressItem) {
+        cache.discardPaused(item.name)
+        downloadSources[item.name] = nil
+    }
+
+    /// 继续一路已暂停的下载：有断点就接着下，没有就从头来
+    func resumeDownload(_ item: DownloadProgressItem) async {
+        guard let source = downloadSources[item.name] else {
+            cache.discardPaused(item.name)
+            toast("这条下载记录已过期，请重新点下载")
+            return
+        }
+        let file = NetdiskFile(id: source.fsID, name: source.name, path: source.path,
+                               isDir: false, size: source.size, blockDuration: nil)
+        do {
+            _ = try await localFileURL(forFile: file)
+        } catch let error as AudioCacheError where error.isUserAction {
+            // 又暂停/取消了，不算失败
+        } catch {
+            toast("继续下载失败：\(Self.friendlyMessage(error))")
+        }
+    }
+
+    /// 递归收集一个网盘文件夹里的全部音频（含子目录）。
+    ///
+    /// 资源页的「下载文件夹」用它把目录展开成文件清单 ——
+    /// 下载仍然按单文件走，进度、校验、重试、断点全部复用同一套，
+    /// 不需要另造一套"文件夹下载器"。
+    func audioFiles(inFolder path: String, depth: Int = 0) async -> [NetdiskFile] {
+        guard depth < 6 else { return [] }   // 防御：网盘里出现环或超深目录时不要炸栈
+        let items: [NetdiskFile]
+        do {
+            items = try await netdisk.list(path: path)
+        } catch {
+            items = netdisk.cachedList(for: path)
+        }
+        var result: [NetdiskFile] = []
+        for item in items {
+            if item.isDir {
+                result += await audioFiles(inFolder: item.path, depth: depth + 1)
+            } else {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    /// 某首音频所属的网盘目录（「已下载」按文件夹分组用）。
+    /// 用 remotePath 算而不是本地落盘路径：旧版平铺下载的文件也能归到正确分组。
+    func folderLabel(for track: Track) -> String {
+        var relative = track.remotePath
+        if relative.hasPrefix(BaiduConfig.rootPath) {
+            relative = String(relative.dropFirst(BaiduConfig.rootPath.count))
+        }
+        let dir = (relative as NSString).deletingLastPathComponent
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return dir.isEmpty ? "根目录" : dir
     }
 
     private func handleCompletion(trackID: UUID) {
@@ -1596,6 +1816,9 @@ final class AppState: ObservableObject {
         guard let local = track.localFileName,
               let url = NetdiskService.localURL(fileName: local) else { return }
         try? FileManager.default.removeItem(at: url)
+        // 空掉的网盘目录一起收掉，否则「已下载」里会剩一堆空文件夹
+        let relative = AudioCache.relativeName(local)
+        AudioCache.pruneEmptyFolders(under: (relative as NSString).deletingLastPathComponent)
         track.localFileName = nil
         try? context?.save()
         toast("已删除本地文件")
