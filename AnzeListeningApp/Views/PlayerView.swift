@@ -36,12 +36,14 @@ struct PlayerView: View {
     private var hasFailure: Bool { !app.playFailure.isEmpty || !audio.errorMessage.isEmpty }
     private var failureText: String { app.playFailure.isEmpty ? audio.errorMessage : app.playFailure }
 
-    // 深色页面里自己的"墨色"，不跟着系统浅色模式变
-    private var ink = Color.white
-    private var inkSub = Color.white.opacity(0.58)
-    private var inkFaint = Color.white.opacity(0.34)
+    // 深色页面里自己的"墨色"，不跟着系统浅色模式变。
+    // 必须是 `let`：`var` 会被算进 memberwise init，而 private 属性会让整个
+    // 初始化器变成 private —— ContentView 就建不出这个视图了。
+    private let ink = Color.white
+    private let inkSub = Color.white.opacity(0.58)
+    private let inkFaint = Color.white.opacity(0.34)
     /// 功能键常态色：浅灰。深色底上用纯白会四条一起"发亮"，反而显得吵
-    private var inkDim = Color.white.opacity(0.56)
+    private let inkDim = Color.white.opacity(0.56)
 
     var body: some View {
         GeometryReader { geo in
