@@ -448,16 +448,19 @@ struct PlayerView: View {
     }
 
     private func togglePlay() {
+        // 目标态先算好：引擎会同步改 `audio.status`，调用之后再取反只会拿到反的真实值
+        let target = !isPlayingUI
+        // 先切字形再调用：`activateSession()` 是同步的，冷启动/回前台时会等几十毫秒
+        optimistic = target
         // 额度用完：不切字形、直接弹提示（统一入口负责判限额）
         guard app.togglePlayback() else {
             optimistic = nil
             return
         }
-        optimistic = !isPlayingUI
         // 兜底：1 秒内引擎没回传预期状态就撤掉乐观态，图标不会一直停在错的字形
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if let target = optimistic, (audio.status == .playing) != target { optimistic = nil }
+            if let pending = optimistic, (audio.status == .playing) != pending { optimistic = nil }
         }
     }
 

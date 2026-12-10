@@ -197,12 +197,24 @@ struct PlayerAccessory: View {
 
     private func toggle() {
         guard !busy else { return }
+        // ⚠️ 两条顺序上的坑，都是这里踩过的：
+        // ① 目标态必须在 `togglePlayback()` **之前**算 —— 引擎同步改 status，
+        //    调用之后 `isPlaying` 已经是新值，再取反拿到的就是反的真值
+        //    （表现：音乐在放、按钮还是播放键；再点一下按钮变了、音乐却停了）；
+        // ② 也要在它之前**先显示** —— `resume()` 里的 `setActive` 是同步的，
+        //    冷启动 / 从后台回来时会阻塞几十毫秒，先切字形才不会让点击感觉迟钝。
+        let target = !isPlaying
+        optimistic = target
         // 走 AppState 的统一入口：额度用完时点播放会弹提示、不切乐观态
         guard app.togglePlayback() else {
             optimistic = nil
             return
         }
-        optimistic = !isPlaying
+        // 兜底：1 秒后引擎仍没到目标态（加载失败、被别处改状态），撤掉乐观态回到真值
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if let pending = optimistic, (audio.status == .playing) != pending { optimistic = nil }
+        }
     }
 }
 
@@ -332,11 +344,23 @@ struct MiniPlayerBar: View {
 
     private func toggle() {
         guard !busy else { return }
+        // ⚠️ 两条顺序上的坑，都是这里踩过的：
+        // ① 目标态必须在 `togglePlayback()` **之前**算 —— 引擎同步改 status，
+        //    调用之后 `isPlaying` 已经是新值，再取反拿到的就是反的真值
+        //    （表现：音乐在放、按钮还是播放键；再点一下按钮变了、音乐却停了）；
+        // ② 也要在它之前**先显示** —— `resume()` 里的 `setActive` 是同步的，
+        //    冷启动 / 从后台回来时会阻塞几十毫秒，先切字形才不会让点击感觉迟钝。
+        let target = !isPlaying
+        optimistic = target
         // 走 AppState 的统一入口：额度用完时点播放会弹提示、不切乐观态
         guard app.togglePlayback() else {
             optimistic = nil
             return
         }
-        optimistic = !isPlaying
+        // 兜底：1 秒后引擎仍没到目标态（加载失败、被别处改状态），撤掉乐观态回到真值
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if let pending = optimistic, (audio.status == .playing) != pending { optimistic = nil }
+        }
     }
 }
