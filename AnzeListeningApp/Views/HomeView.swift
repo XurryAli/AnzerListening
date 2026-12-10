@@ -62,27 +62,28 @@ struct HomeView: View {
             }
             Spacer(minLength: 4)
 
-            // 只留「最近学习」：设置入口收到「我的」页里，避免首页右上角堆按钮
-            heroToolButton(title: "最近学习", symbol: "clock.fill") { showStats = true }
+            // 右上角只留「成就」：设置入口收到「我的」页里，避免首页右上角堆按钮
+            achievementButton
         }
     }
 
-    /// 只显示图标，不再带"最近学习/设置"文字（截图标注：不需要文字，仅显示图标）
-    private func heroToolButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Palette.textSub)
-                .frame(width: 40, height: 40)
-                .background(Palette.surface.opacity(0.92))
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(Palette.hairline, lineWidth: 1)
-                )
+    /// 扁平化奖牌图标（自绘，不用 SF Symbol），点击进成就页
+    private var achievementButton: some View {
+        Button { showStats = true } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Palette.primaryLight)
+                AchievementGlyph(size: 21)
+            }
+            .frame(width: 40, height: 40)
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(Palette.primary.opacity(0.12), lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel("成就")
     }
 
     // MARK: - 学习日历卡（日历 + 打卡提示放在同一张卡片里）

@@ -9,22 +9,39 @@ enum DateUtil {
     }
 
     /// "yyyy-MM-dd" 本地日期键
+    ///
+    /// 这里**不再每次 new 一个 DateFormatter**：成就页一屏要按天聚合几千条播放事件，
+    /// 而 DateFormatter 的初始化是 10µs 级别的开销，叠起来就是肉眼可见的"点进去要等一下"。
+    /// 改成日历分量 + 手动补零：零对象分配，而且天生线程安全（可以在后台线程里算）。
     static func key(_ date: Date = Date()) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.timeZone = .current
-        f.locale = Locale(identifier: "en_US_POSIX")
-        return f.string(from: date)
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        let y = c.year ?? 2000
+        let m = c.month ?? 1
+        let d = c.day ?? 1
+        let mm = m < 10 ? "0\(m)" : "\(m)"
+        let dd = d < 10 ? "0\(d)" : "\(d)"
+        return "\(y)-\(mm)-\(dd)"
     }
 
     /// "yyyy-MM-dd" → Date（当天零点）
     static func date(fromKey key: String) -> Date? {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.timeZone = .current
-        f.locale = Locale(identifier: "en_US_POSIX")
-        return f.date(from: key)
+        let parts = key.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) else { return nil }
+        var comps = DateComponents()
+        comps.year = y
+        comps.month = m
+        comps.day = d
+        return calendar.date(from: comps)
     }
+
+    /// 日期序号：以 2001-01-01 为第 0 天的自然日偏移。
+    /// 统计"连续天数""热力图"只需要整数比较，比字符串 key 快得多。
+    static func dayIndex(_ date: Date) -> Int {
+        daysBetween(anchorDate, date)
+    }
+
+    private static let anchorDate = Date(timeIntervalSinceReferenceDate: 0)
 
     /// 某日期的零点
     static func startOfDay(_ date: Date) -> Date {
@@ -50,19 +67,34 @@ enum DateUtil {
 
     /// 今天的星期短字（一/二/...）
     static func weekdayShort(_ date: Date = Date()) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "EEE"
-        f.locale = Locale(identifier: "zh_CN")
-        let s = f.string(from: date)
+        let s = weekdayFormatter.string(from: date)
         return s.replacingOccurrences(of: "星期", with: "")
     }
 
     static func friendlyDate(_ date: Date) -> String {
+        friendlyFormatter.string(from: date)
+    }
+
+    private static let weekdayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE"
+        f.locale = Locale(identifier: "zh_CN")
+        return f
+    }()
+
+    private static let friendlyFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "M月d日"
         f.locale = Locale(identifier: "zh_CN")
-        return f.string(from: date)
-    }
+        return f
+    }()
+
+    private static let yearMonthFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy年M月"
+        f.locale = Locale(identifier: "zh_CN")
+        return f
+    }()
 
     /// mm:ss
     static func timeString(_ seconds: TimeInterval) -> String {
@@ -110,10 +142,7 @@ enum DateUtil {
 
     /// 年月标题，如「2026年12月」
     static func yearMonthText(_ date: Date = Date()) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy年M月"
-        f.locale = Locale(identifier: "zh_CN")
-        return f.string(from: date)
+        yearMonthFormatter.string(from: date)
     }
 
     /// 是否同一天

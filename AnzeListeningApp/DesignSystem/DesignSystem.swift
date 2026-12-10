@@ -491,6 +491,59 @@ struct SwipeBackEnabler: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - 扁平化「成就」图标
+//
+// 不用 SF Symbol（"trophy.fill" 在 20pt 下细节糊，"chart.bar" 语义又不对），
+// 也不打包图片：用 24×24 设计网格直接画一块扁平奖牌 ——
+// 纯色实心 + 白色五角星 + 两条绶带，零渐变零阴影，任何尺寸都锐利。
+
+struct AchievementGlyph: View {
+    var size: CGFloat = 20
+    var tint: Color = Palette.primary
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let s = min(sz.width, sz.height) / 24
+            let t = CGAffineTransform(a: s, b: 0, c: 0, d: s,
+                                      tx: (sz.width - 24 * s) / 2,
+                                      ty: (sz.height - 24 * s) / 2)
+
+            // 绶带：两条向右下 / 左下微倾的圆角小条，压在奖牌后面
+            let left = CGAffineTransform(translationX: 9.6, y: 15)
+                .rotated(by: -0.32)
+                .translatedBy(x: -9.6, y: -15)
+            let right = CGAffineTransform(translationX: 14.4, y: 15)
+                .rotated(by: 0.32)
+                .translatedBy(x: -14.4, y: -15)
+
+            let ribbonL = Path(roundedRect: CGRect(x: 7.6, y: 12.4, width: 3.8, height: 9.4),
+                               cornerRadius: 1.9).applying(left)
+            let ribbonR = Path(roundedRect: CGRect(x: 12.6, y: 12.4, width: 3.8, height: 9.4),
+                               cornerRadius: 1.9).applying(right)
+            let ribbonShade = GraphicsContext.Shading.color(tint.opacity(0.42))
+            ctx.fill(ribbonL.applying(t), with: ribbonShade)
+            ctx.fill(ribbonR.applying(t), with: ribbonShade)
+
+            // 奖牌圆盘
+            let disc = Path(ellipseIn: CGRect(x: 4.8, y: 2.4, width: 14.4, height: 14.4))
+            ctx.fill(disc.applying(t), with: .color(tint))
+
+            // 白色五角星
+            var star = Path()
+            for i in 0..<10 {
+                let r: CGFloat = i % 2 == 0 ? 4.2 : 1.9
+                let a = -Double.pi / 2 + Double(i) * Double.pi / 5
+                let p = CGPoint(x: 12 + CGFloat(cos(a)) * r, y: 9.6 + CGFloat(sin(a)) * r)
+                if i == 0 { star.move(to: p) } else { star.addLine(to: p) }
+            }
+            star.closeSubpath()
+            ctx.fill(star.applying(t), with: .color(.white))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - 高对比度分段选择器
 //
 // 不用系统 `Picker(.segmented)`：本 App 的配色下它选中态文字会跟底色糊成一片，
