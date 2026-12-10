@@ -86,7 +86,14 @@ struct SpectrumDialView: View {
 
             for index in 0..<barCount {
                 let angle = (Double(index) / Double(barCount)) * 2 * .pi - .pi / 2
-                let level = level(at: index, levels: levels)
+                // 频谱还没算完（开头一两秒）时给一圈轻微起伏的短条，
+                // 否则整圈只剩 0.042 的极短刺，看上去像"动效坏了"。
+                let level: Float
+                if levels.isEmpty {
+                    level = Float(0.13 + 0.09 * sin(spin * 2.2 + Double(index) * 0.26))
+                } else {
+                    level = self.level(at: index, levels: levels)
+                }
                 let length = outer * (0.042 + 0.295 * CGFloat(level))
                 var path = Path()
                 path.move(to: point(center, radius: base, angle: angle))
