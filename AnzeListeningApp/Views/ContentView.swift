@@ -29,12 +29,15 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Palette.appBg.ignoresSafeArea()
             tab(.home) { HomeView() }
             tab(.resource) { ResourceView() }
             tab(.settings) { ProfileView() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 底色用 background 而不是 ZStack 的子视图：
+        // 子视图 ignoresSafeArea 会把整个 ZStack 撑到全屏，下面那个 overlay
+        // 就会贴到屏幕物理底边、压住 Home 指示条。
+        .background(Palette.appBg.ignoresSafeArea())
         .background(widthReader)
         // 悬浮层浮在内容之上：位置固定，不参与页面布局，切换 Tab 也不会动
         .overlay(alignment: .bottom) {
