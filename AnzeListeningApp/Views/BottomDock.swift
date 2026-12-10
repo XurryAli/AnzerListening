@@ -197,8 +197,12 @@ struct PlayerAccessory: View {
 
     private func toggle() {
         guard !busy else { return }
+        // 走 AppState 的统一入口：额度用完时点播放会弹提示、不切乐观态
+        guard app.togglePlayback() else {
+            optimistic = nil
+            return
+        }
         optimistic = !isPlaying
-        audio.toggle()
     }
 }
 
@@ -328,7 +332,11 @@ struct MiniPlayerBar: View {
 
     private func toggle() {
         guard !busy else { return }
+        // 走 AppState 的统一入口：额度用完时点播放会弹提示、不切乐观态
+        guard app.togglePlayback() else {
+            optimistic = nil
+            return
+        }
         optimistic = !isPlaying
-        audio.toggle()
     }
 }

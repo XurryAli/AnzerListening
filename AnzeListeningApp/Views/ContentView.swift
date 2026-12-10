@@ -29,6 +29,10 @@ struct ContentView: View {
             .fullScreenCover(isPresented: $app.showingPlayer) {
                 PlayerView(audio: app.audio).environmentObject(app)
             }
+            // 每日限额提示：额度用完时点播放会走到这里
+            .dailyLimitAlert(enabled: !app.showingPlayer)
+            // 全局轻提示（原来只写进 toastMessage、没有任何视图渲染，等于全部静默）
+            .modifier(GlobalToast())
     }
 
     // MARK: - Tab
@@ -124,5 +128,66 @@ struct LegacyMiniPlayerInset: ViewModifier {
                 }
             }
         }
+    }
+}
+
+// MARK: - 每日限额提示
+//
+// 额度用完不是一个"悄悄不起来"的状态：孩子点了播放必须得到解释，
+// 否则只会一遍遍地点，然后判定 App 坏了。
+// 这里用 alert 而不是 toast —— 它需要被看见、被确认。
+
+struct DailyLimitAlert: ViewModifier {
+    /// 播放页是 fullScreenCover，它自己会挂一份；根视图这份在播放页盖住时关掉，
+    /// 免得两个 alert 抢同一个 isPresented（系统只会让其中一个真正弹出来）。
+    var enabled: Bool = true
+    @EnvironmentObject private var app: AppState
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.alert("今天的聆听时间已用完", isPresented: $app.limitAlert) {
+                Button("知道了", role: .cancel) { }
+            } message: {
+                Text(app.limitAlertMessage)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func dailyLimitAlert(enabled: Bool = true) -> some View {
+        modifier(DailyLimitAlert(enabled: enabled))
+    }
+}
+
+// MARK: - 全局轻提示
+//
+// `AppState.toast(...)` 一直在写 toastMessage，但此前没有任何视图渲染它，
+// 所以"已到定时时间""播放失败"这类提示全是无声的。这里补上唯一的展示位置。
+
+struct GlobalToast: ViewModifier {
+    @EnvironmentObject private var app: AppState
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if let message = app.toastMessage {
+                    Text(message)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.appBg)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Palette.text.opacity(0.92), in: Capsule())
+                        .padding(.top, 6)
+                        .padding(.horizontal, 24)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: app.toastMessage)
     }
 }

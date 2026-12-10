@@ -170,7 +170,9 @@ struct SettingsView: View {
 
                 group {
                     stepRow(icon: "clock.badge.fill", title: "每日听力上限",
-                            sub: "到点自动停止播放",
+                            sub: app.isDailyLimitReached
+                                ? "今日已用完 · 音频暂停到明天"
+                                : "今日已听 \(Int(app.dailyListenedSeconds / 60)) 分钟 · 到点停止播放",
                             value: Binding(
                                 get: { settings?.dailyLimitMinutes ?? 20 },
                                 set: { settings?.dailyLimitMinutes = $0; try? context.save() }

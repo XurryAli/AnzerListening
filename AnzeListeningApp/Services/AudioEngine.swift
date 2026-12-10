@@ -52,6 +52,18 @@ final class AudioEngine: ObservableObject {
     /// 冷启动恢复了"上次播放"的记录，但播放器里还没有任何 item。
     /// 这时按播放键不该静默什么都不发生，而是请上层按记录重新起播。
     var onRequestReload: (() -> Void)?
+
+    /// 上层注入的"现在允许出声吗"（每日聆听限额在这里守门）。
+    ///
+    /// 为什么放在引擎里、而不是只在 `AppState.play` 里拦：
+    /// 能让声音起来的入口不止一个 ——
+    /// 播放条/播放页的按钮走 `toggle()`、锁屏遥控走 `resume()`、
+    /// 打断结束和静音自愈也会自己 `resume()`、AB 复读走 `handleEnd()`。
+    /// 只要漏掉任何一处，额度用完的孩子换个入口就能接着听，
+    /// 而且那几条路径都没有界面提示。把判定放在唯一的出口最稳。
+    var playbackAllowed: (@MainActor () -> Bool)?
+    /// 被拦下时通知上层（引擎自己不知道该怎么向用户解释）
+    var onPlaybackBlocked: (@MainActor () -> Void)?
     private var pendingResume: TimeInterval?
     private var didApplyResume = false
     private var currentURL: URL?
@@ -363,6 +375,11 @@ final class AudioEngine: ObservableObject {
     /// 一首放完了（系统通知与本类里的看门狗都会走到这里）。
     func handleEnd() {
         if isABLooping, let a = aRatio, duration > 0 {
+            // 复读循环也是"再放一次"，同样要过限额门
+            guard checkPlaybackAllowed() else {
+                status = .paused
+                return
+            }
             abRepeatCount += 1
             seek(to: a * duration)
             player?.play()
@@ -394,7 +411,19 @@ final class AudioEngine: ObservableObject {
         updateNowPlaying()
     }
 
+    /// 每日限额的统一出口：允许就返回 true，不允许就通知上层弹提示。
+    ///
+    /// 只拦"开始出声"，**不拦暂停** —— 额度用完的那一刻我们要主动停，
+    /// 如果连 pause 都被拦，用户会被困在一个停不下来的播放里。
+    @discardableResult
+    private func checkPlaybackAllowed() -> Bool {
+        if playbackAllowed?() ?? true { return true }
+        onPlaybackBlocked?()
+        return false
+    }
+
     func resume() {
+        guard checkPlaybackAllowed() else { return }
         // 冷启动恢复的记录：播放器里还没有音频。
         // 直接 return 会让家长"点了播放却没反应"，所以交给上层重新起播。
         guard player != nil else {
@@ -438,6 +467,8 @@ final class AudioEngine: ObservableObject {
     /// 复用同一个 AVPlayerItem 只做 seek(0)，不重建播放器、不触发重新下载，
     /// 所以既不会闪，也不会出现"到了结尾又立刻结束"的高频抖动。
     func restartFromBeginning() {
+        // 重播同样要过限额门（单曲循环、队列只有一首时"下一首"就是重播）
+        guard checkPlaybackAllowed() else { return }
         guard let player else { return }
         errorMessage = ""
         isLoading = false

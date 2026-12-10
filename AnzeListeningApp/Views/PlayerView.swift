@@ -96,6 +96,9 @@ struct PlayerView: View {
         .onChange(of: app.currentTrackID) { _, _ in optimistic = nil }
         .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
         .sheet(isPresented: $showQueue) { queueSheet }
+        // 播放页是 fullScreenCover，根视图上的 alert 盖不住它，这里再挂一次。
+        // 两个入口（播放页大按钮 / 播放条按钮）都要给出同一句解释。
+        .dailyLimitAlert()
     }
 
     // MARK: - 顶栏
@@ -445,8 +448,12 @@ struct PlayerView: View {
     }
 
     private func togglePlay() {
+        // 额度用完：不切字形、直接弹提示（统一入口负责判限额）
+        guard app.togglePlayback() else {
+            optimistic = nil
+            return
+        }
         optimistic = !isPlayingUI
-        audio.toggle()
         // 兜底：1 秒内引擎没回传预期状态就撤掉乐观态，图标不会一直停在错的字形
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -537,7 +544,7 @@ struct PlayerView: View {
         .contentShape(Rectangle())
         .id(track.id)
         .onTapGesture {
-            if isCurrent { audio.toggle(); return }
+            if isCurrent { _ = app.togglePlayback(); return }
             let ids = app.playQueue
             let name = app.playQueueName
             Task { await app.play(trackID: track.id, queue: ids, queueName: name) }

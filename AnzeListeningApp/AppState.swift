@@ -130,6 +130,9 @@ final class AppState: ObservableObject {
     /// 播放模式：单曲循环 / 顺序播放 / 随机播放（持久化到 UserDefaults）
     @Published var playMode: PlayMode = .sequential
 
+    /// 每日额度用完后被拦下时的提示（全局 alert 绑定，ContentView / PlayerView 各挂一次）
+    @Published var limitAlert = false
+
     private var context: ModelContext?
     private var saveCache: [UUID: Date] = [:]
     private var lastProgress: [UUID: TimeInterval] = [:]
@@ -229,6 +232,15 @@ final class AppState: ObservableObject {
                                 queueName: self.playQueueName,
                                 openPlayer: false)
             }
+        }
+        // 每日限额的总闸：交给播放器自己守，因为能出声的入口不止 AppState 一个
+        // （播放条按钮、锁屏遥控、打断结束、静音自愈、AB 复读都会直接 resume）。
+        // 这些路径没有界面提示，孩子换个入口就能把额度"点回来"。
+        audio.playbackAllowed = { [weak self] in
+            !(self?.isDailyLimitReached ?? false)
+        }
+        audio.onPlaybackBlocked = { [weak self] in
+            self?.showLimitNotice()
         }
         // 播放器报错：**每份文件最多自动修一次**（删掉重下），之后再失败就只提示。
         // 之所以敢自动修：下载路径已经保证"系统解码器能打开才落盘"，
@@ -1065,6 +1077,37 @@ final class AppState: ObservableObject {
         max(dailyLimitSeconds() - dailyListenedSeconds, 0)
     }
 
+    /// 今天的额度是不是已经用完了。
+    /// 用完就**任何音频都不能再出声**（不只是不自动续播），
+    /// 手动点播放、锁屏点播放、单曲循环重播都一律拦下并给出提示。
+    var isDailyLimitReached: Bool {
+        dailyListenedSeconds >= dailyLimitSeconds()
+    }
+
+    /// 限额提示的正文（只在这里拼一次，两个弹窗共用）
+    var limitAlertMessage: String {
+        let limit = Int(dailyLimitSeconds() / 60)
+        return "今天已经听满 \(limit) 分钟，音频暂时不能播放啦，明天再来吧。\n如果是家长想继续听，可以在「我的 → 设置 → 每日听力上限」里调整时长。"
+    }
+
+    /// 弹出"今天听够了"的提示
+    func showLimitNotice() {
+        limitAlert = true
+    }
+
+    /// 开始播放前的统一判定：额度用完就弹提示并返回 false。
+    ///
+    /// 所有**起播**入口都要过这里（`play` / `restartCurrent`）。
+    /// 暂停、拖进度条、切播放模式不拦 —— 那些都不出声，拦了只会让人以为 App 卡住。
+    @discardableResult
+    func checkPlaybackAllowed() -> Bool {
+        if isDailyLimitReached {
+            showLimitNotice()
+            return false
+        }
+        return true
+    }
+
     private func flushPlayEvent(trackID: UUID, completed: Bool) {
         invalidateCaches()
         guard let context else { return }
@@ -1084,6 +1127,19 @@ final class AppState: ObservableObject {
 
     // MARK: - 播放控制
 
+    /// 播放 / 暂停的统一入口（播放条、播放页大键、播放列表行都走这里）。
+    ///
+    /// 和直接调 `audio.toggle()` 的区别：**开始播放**要先过每日限额，
+    /// 被拦下时返回 false 且已经弹过提示 —— 调用方据此撤掉"乐观态"，
+    /// 否则图标会停在暂停/播放的反面，看着像卡住了。
+    /// 暂停永远放行，不受限额影响。
+    @discardableResult
+    func togglePlayback() -> Bool {
+        if audio.status != .playing, !checkPlaybackAllowed() { return false }
+        audio.toggle()
+        return true
+    }
+
     /// 播放一首音频：本地已有文件直接播，没有就先下载（带进度）再播。
     /// 不再让 AVPlayer 直连百度 dlink——302 + 鉴权 header 极易失败，表现为
     /// "The operation could not be completed"、时长 0:00、完全没声音。
@@ -1094,6 +1150,9 @@ final class AppState: ObservableObject {
     func play(trackID: UUID, queue: [UUID]? = nil, queueName: String = "", allowFallback: Bool = true,
               openPlayer: Bool = true) async {
         guard let context else { return }
+        // 每日额度用完：一首都不许起播（包括从首页/资源页/播放列表点进来的）。
+        // 拦截放在最前面，连下载都不发起 —— 反正听不了，别白耗流量。
+        guard checkPlaybackAllowed() else { return }
         // 同一首正在下载时重复点击，直接忽略，避免重复下载
         if preparing && currentTrackID == trackID { return }
         guard let track = self.track(byID: trackID) else {
@@ -1378,6 +1437,7 @@ final class AppState: ObservableObject {
     /// 从头重播当前这首：**不重建 AVPlayer、不重新下载**，所以不会闪。
     private func restartCurrent(openPlayer: Bool) {
         guard let id = currentTrackID else { return }
+        guard checkPlaybackAllowed() else { return }
         resetSavedPosition(trackID: id)
         audio.restartFromBeginning()
         preparing = false
@@ -1475,7 +1535,7 @@ final class AppState: ObservableObject {
         rebuildDayMarks()
         if dailyListenedSeconds >= dailyLimitSeconds() {
             limitHandled = true
-            toast("今天的英语时间完成啦，明天见")
+            showLimitNotice()
             return
         }
         // 这一首已经完整听完：它的续播位置归零。
@@ -1512,7 +1572,9 @@ final class AppState: ObservableObject {
             limitHandled = true
             flushPlayEvent(trackID: trackID, completed: false)
             audio.pause()
-            toast("今天的英语时间完成啦，明天见")
+            // 用弹窗而不是 toast：这一个是"不能再听了"的硬性告知，
+            // 一闪而过的小字最容易被孩子忽略，然后一直点播放以为是坏了。
+            showLimitNotice()
         }
 
         let desc = FetchDescriptor<PlaybackState>(predicate: #Predicate { $0.trackID == trackID })
