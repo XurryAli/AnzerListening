@@ -99,6 +99,7 @@ final class AudioEngine: ObservableObject {
     // 2. `AVPlayer.seek` 是异步的，周期观察者可能还会送来**seek 之前**的旧时间，
     //    松手后进度条就会先回跳再前进。用 seekTarget 在 0.7 秒窗口内把旧值丢掉。
     private var isPreviewing = false
+    private var previewAt: Date?
     private var seekTarget: TimeInterval?
     private var seekIssuedAt: Date?
 
@@ -483,11 +484,13 @@ final class AudioEngine: ObservableObject {
         let upper = duration > 0 ? duration : seconds
         let clamped = min(max(seconds, 0), upper)
         isPreviewing = true
+        previewAt = Date()
         currentTime = clamped
     }
 
     func endPreviewSeek() {
         isPreviewing = false
+        previewAt = nil
     }
 
     func skip(seconds: TimeInterval) {
@@ -806,6 +809,16 @@ final class AudioEngine: ObservableObject {
             lastGuardPosition = currentTime
             frozenGuardHits = 0
             silentHits = 0
+            return
+        }
+        // 拖动进度条期间 currentTime 由手指决定（可能长时间不变甚至倒退），
+        // 不能当成"管线卡住"，否则守护会反复 seek 把音频打断。
+        // 另外做一道保险：手势如果被系统取消、没走到 onEnded，2 秒后自动解除预览，
+        // 否则进度条会永远停在手指位置、守护也会一直空转。
+        if isPreviewing {
+            if Date().timeIntervalSince(previewAt ?? .distantPast) > 2.0 { endPreviewSeek() }
+            lastGuardPosition = currentTime
+            frozenGuardHits = 0
             return
         }
 
