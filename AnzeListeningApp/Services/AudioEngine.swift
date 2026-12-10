@@ -235,7 +235,10 @@ final class AudioEngine: ObservableObject {
             forInterval: CMTime(value: 1, timescale: 4),
             queue: .main
         ) { [weak self] time in
-            Task { @MainActor in self?.tick(time: time) }
+            // 回调本来就在主线程上（queue: .main），用 assumeIsolated 直接同步处理：
+            // 以前套一层 `Task { @MainActor }`，等于每秒额外排 4 个任务，
+            // 播放时主线程上堆的全是这种小任务，滚动和输入都被拖慢。
+            MainActor.assumeIsolated { self?.tick(time: time) }
         }
 
         endObserver = NotificationCenter.default.addObserver(
@@ -338,7 +341,7 @@ final class AudioEngine: ObservableObject {
         }
 
         progressSink?(currentTime)
-        updateNowPlaying()
+        syncNowPlaying()
     }
 
     private func handleEnd() {
@@ -919,7 +922,7 @@ final class AudioEngine: ObservableObject {
             forInterval: CMTime(value: 1, timescale: 4),
             queue: .main
         ) { [weak self] time in
-            Task { @MainActor in self?.tick(time: time) }
+            MainActor.assumeIsolated { self?.tick(time: time) }
         }
         fresh.seek(to: CMTime(seconds: position, preferredTimescale: 600),
                    toleranceBefore: .zero, toleranceAfter: .zero) { _ in
@@ -980,7 +983,17 @@ final class AudioEngine: ObservableObject {
         center.seekBackwardCommand.isEnabled = false
     }
 
+    /// 锁屏信息节流：系统会按 rate 自己外推播放进度，不需要我们每 0.25 秒汇报一次。
+    /// 每次写 `nowPlayingInfo` 都是一次跨进程 IPC，4Hz 写会实实在在拖慢主线程。
+    private var lastNowPlayingSync = Date.distantPast
+
+    private func syncNowPlaying() {
+        guard Date().timeIntervalSince(lastNowPlayingSync) >= 5 else { return }
+        updateNowPlaying()
+    }
+
     private func updateNowPlaying() {
+        lastNowPlayingSync = Date()
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: currentTrackTitle,
             MPMediaItemPropertyPlaybackDuration: duration,

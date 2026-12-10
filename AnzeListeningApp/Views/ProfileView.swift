@@ -1,13 +1,15 @@
 import SwiftUI
 import SwiftData
+import PhotosUI
 
-/// 「我的」：只做两件事——看成就、进设置（家长控制）。
+/// 「我的」：看成就、进设置（家长控制）。
 /// 计划和成绩都不再占 Tab，避免底部导航拥挤。
 struct ProfileView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showStats = false
     @State private var showSettings = false
+    @State private var photoItem: PhotosPickerItem?
 
     private var isPad: Bool { sizeClass == .regular }
     private var streak: Int { app.listeningStreak }
@@ -48,11 +50,7 @@ struct ProfileView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Palette.primaryLight)
-                Text("安").font(.system(size: 22, weight: .heavy)).foregroundStyle(Palette.primaryDark)
-            }
-            .frame(width: 56, height: 56)
+            avatarPicker
 
             VStack(alignment: .leading, spacing: 3) {
                 FitText(text: "安安", font: .system(size: 20, weight: .heavy), lines: 1)
@@ -63,6 +61,45 @@ struct ProfileView: View {
         }
         .padding(.top, 6)
         .padding(.bottom, 2)
+    }
+
+    // MARK: - 头像（点头像换图）
+    //
+    // 用的系统 PhotosPicker：它跑在独立进程里，**不需要相册权限**，
+    // 也就不用在 Info.plist 里加 NSPhotoLibraryUsageDescription，
+    // 家长看到"这个 App 要访问相册"那种弹窗的概率为零。
+    //
+    // 头像和首页是同一份数据（AvatarStore），换完首页立刻跟着变。
+
+    private var avatarPicker: some View {
+        PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) {
+            AvatarView(store: .shared, size: 56)
+                .overlay(alignment: .bottomTrailing) {
+                    ZStack {
+                        Circle().fill(Palette.primary)
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 20, height: 20)
+                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.6))
+                    .shadow(color: Palette.shadow.opacity(0.16), radius: 3, x: 0, y: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("更换头像")
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task { @MainActor in
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   AvatarStore.shared.setImage(data: data) {
+                    app.toast("头像已更新")
+                } else {
+                    app.toast("这张图片读不出来，换一张试试")
+                }
+                photoItem = nil
+            }
+        }
     }
 
     private func entryCard(symbol: String, title: String, detail: String) -> some View {

@@ -124,6 +124,17 @@ final class AppState: ObservableObject {
     private var pendingSeconds: [UUID: TimeInterval] = [:]
     private var limitHandled = false
     private var dayMarks: [String: DayMark] = [:]
+
+    // MARK: 查询缓存
+    //
+    // 页面的 body 会反复调 `taskGroups` / `title(of:)` / `duration(of:)`。
+    // SwiftData 每次 fetch 都要走一遍谓词求值 + 对象映射，一页几十条任务就是几十次查询；
+    // 只要有任何 @Published 变化（今日时长、打卡、下载进度）整页就会重算一遍，
+    // 主线程扛不住 —— 表现为"页面卡、输入法卡"。
+    // 这里按「日期 + 数据版本」缓存快照，数据一变就整体作废、下次读重新算。
+    private var taskGroupCache: [String: [TaskGroup]] = [:]
+    private var trackInfoCache: [UUID: (title: String, duration: TimeInterval)] = [:]
+    private var streakCache: Int?
     private var cancellables: Set<AnyCancellable> = []
     /// 本会话内已经"解码器验证通过"的文件名，避免每次播放都重新验一遍
     private var verifiedFiles: Set<String> = []
@@ -145,15 +156,23 @@ final class AppState: ObservableObject {
            let mode = PlayMode(rawValue: raw) {
             playMode = mode
         }
-        // auth / audio / preview 都是嵌套的 ObservableObject。
+        // auth / audio / preview / cache 都是嵌套的 ObservableObject。
         // 视图只 `@EnvironmentObject var app`，SwiftUI **不会**因为它们内部 @Published 变化而刷新，
-        // 表现为"授权成功了但资源页还显示未连接""播放器状态不更新"。
-        // 这里统一把它们的变更转发给 AppState，所有页面一次修好。
+        // 表现为"授权成功了但资源页还显示未连接"这类不同步。
+        //
+        // ⚠️ 但 `audio` 例外，**刻意不转发**：
+        // AudioEngine 每 0.25 秒发布一次 `currentTime`（播放进度）。一旦把它的
+        // objectWillChange 转给 AppState，就等于：**播放期间整个 App 每秒重算 4 轮 body**。
+        // 而每个页面的 body 里还有几十次 SwiftData 查询（任务分组、曲名、时长……），
+        // 结果是主线程被彻底压死 —— 页面滑不动、输入法打不出字、切页卡住，
+        // 暂停（不再有 4Hz 的进度发布）立刻恢复。这就是「播放就卡死」的根因。
+        //
+        // 需要播放状态的视图（播放页、播放条、频谱动效）自己用 @ObservedObject 观察
+        // `audio`，只让那一小块视图跟着进度刷新。
+        //
+        // auth / preview / cache 保留转发：它们的变更不是周期性的，
+        // 且资源页的授权状态、下载进度确实需要全局知道。
         auth.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        audio.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -237,16 +256,34 @@ final class AppState: ObservableObject {
     }
 
     private func title(of trackID: UUID) -> String {
-        track(byID: trackID)?.title ?? "音频"
+        if let hit = trackInfoCache[trackID] { return hit.title }
+        fillTrackCache(trackID)
+        return trackInfoCache[trackID]?.title ?? "音频"
     }
 
     private func duration(of trackID: UUID) -> TimeInterval {
-        track(byID: trackID)?.duration ?? 0
+        if let hit = trackInfoCache[trackID] { return hit.duration }
+        fillTrackCache(trackID)
+        return trackInfoCache[trackID]?.duration ?? 0
+    }
+
+    /// 一次查询同时缓存曲名与时长 —— 两处都要用，不能各查一遍
+    private func fillTrackCache(_ trackID: UUID) {
+        let found = track(byID: trackID)
+        trackInfoCache[trackID] = (found?.title ?? "音频", found?.duration ?? 0)
+    }
+
+    /// 任何写操作之后调用：查询缓存整体作废
+    private func invalidateCaches() {
+        taskGroupCache.removeAll(keepingCapacity: true)
+        trackInfoCache.removeAll(keepingCapacity: true)
+        streakCache = nil
     }
 
     /// 网盘文件转成 local Track（不下载也能加入听单/计划）
     @discardableResult
     func track(for file: NetdiskFile) -> Track {
+        invalidateCaches()
         let remotePath = file.path
         if let context,
            let found = (try? context.fetch(FetchDescriptor<Track>(
@@ -480,6 +517,7 @@ final class AppState: ObservableObject {
 
     /// 删除计划：按 id 从数据库取，先把子表清干净再删主表；页面用的是快照，不会读到失效对象。
     func deletePlan(planID: UUID) {
+        invalidateCaches()
         guard let context else { return }
         let pid = planID
         guard let plan = allPlans().first(where: { $0.id == pid }) else { return }
@@ -500,6 +538,7 @@ final class AppState: ObservableObject {
     }
 
     func togglePlanPaused(planID: UUID) {
+        invalidateCaches()
         guard let plan = allPlans().first(where: { $0.id == planID }) else { return }
         plan.isPaused.toggle()
         try? context?.save()
@@ -601,6 +640,7 @@ final class AppState: ObservableObject {
 
     /// 每天首次进入时把各计划的今日任务展开成 DailyTaskItem，并把昨日未完成顺延过来。
     func refreshTodayTasks() {
+        invalidateCaches()
         guard let context else { return }
         let today = Date()
         let todayKey = DateUtil.key(today)
@@ -633,6 +673,7 @@ final class AppState: ObservableObject {
     }
 
     private func generateTaskItems(plan: Plan, date: Date) {
+        invalidateCaches()
         guard let context else { return }
         let key = DateUtil.key(date)
         if !taskItems(dateKey: key, planID: plan.id).isEmpty { return }
@@ -648,6 +689,8 @@ final class AppState: ObservableObject {
     func taskGroups(on date: Date) -> [TaskGroup] {
         guard context != nil else { return [] }
         let key = DateUtil.key(date)
+        // 首页一帧里会命中三四次（统计数字、队列、列表本身），必须命中缓存
+        if let cached = taskGroupCache[key] { return cached }
         let stored = allTaskItems().filter { $0.dateKey == key }
         var result: [TaskGroup] = []
 
@@ -699,6 +742,7 @@ final class AppState: ObservableObject {
                 items: items
             ))
         }
+        taskGroupCache[key] = result
         return result
     }
 
@@ -744,6 +788,7 @@ final class AppState: ObservableObject {
 
     /// 打勾 / 取消打勾。未来的日期一律不允许。
     func toggleDone(dateKey: String, planID: UUID, trackID: UUID) {
+        invalidateCaches()
         guard let context else { return }
         guard canCheck(dateKey: dateKey) else {
             toast("还没到这一天，不能提前打卡")
@@ -772,6 +817,7 @@ final class AppState: ObservableObject {
     }
 
     func skipTask(dateKey: String, planID: UUID, trackID: UUID) {
+        invalidateCaches()
         guard let context else { return }
         guard canCheck(dateKey: dateKey) else {
             toast("还没到这一天，不能请假")
@@ -860,6 +906,7 @@ final class AppState: ObservableObject {
     }
 
     func addToPlan(_ plan: Plan, trackIDs: [UUID]) {
+        invalidateCaches()
         guard let context else { return }
         // 规则：只有已下载到本地的音频才能进计划
         let trackIDs = trackIDs.filter { isPlayable($0) }
@@ -909,6 +956,7 @@ final class AppState: ObservableObject {
     }
 
     func removeFromPlan(_ plan: Plan, trackID: UUID) {
+        invalidateCaches()
         guard let context else { return }
         let pid = plan.id
         let tid = trackID
@@ -935,6 +983,7 @@ final class AppState: ObservableObject {
     }
 
     func moveInPlan(_ plan: Plan, trackID: UUID, direction: Int) {
+        invalidateCaches()
         guard let index = plan.trackIDs.firstIndex(of: trackID) else { return }
         let target = index + direction
         guard target >= 0, target < plan.trackIDs.count else { return }
@@ -944,6 +993,7 @@ final class AppState: ObservableObject {
 
     /// 标记「今天（或逾期）的这条复习」完成——不会给未来日期打卡。
     func markEbbinghausDone(trackID: UUID) {
+        invalidateCaches()
         guard let context else { return }
         let tid = trackID
         let todayEnd = Calendar.current.date(byAdding: .day, value: 1, to: DateUtil.startOfDay(Date())) ?? Date()
@@ -958,6 +1008,7 @@ final class AppState: ObservableObject {
     }
 
     func markEbbinghausMastered(trackID: UUID) {
+        invalidateCaches()
         guard let context else { return }
         let tid = trackID
         let items = (try? context.fetch(FetchDescriptor<EbbinghausItem>(predicate: #Predicate { $0.trackID == tid }))) ?? []
@@ -991,6 +1042,7 @@ final class AppState: ObservableObject {
     }
 
     private func flushPlayEvent(trackID: UUID, completed: Bool) {
+        invalidateCaches()
         guard let context else { return }
         let seconds = pendingSeconds[trackID] ?? 0
         guard seconds > 0 else { return }
@@ -1313,6 +1365,7 @@ final class AppState: ObservableObject {
     }
 
     private func handleCompletion(trackID: UUID) {
+        invalidateCaches()
         flushPlayEvent(trackID: trackID, completed: true)
         markEbbinghausDone(trackID: trackID)
         let key = DateUtil.key(Date())
@@ -1341,7 +1394,10 @@ final class AppState: ObservableObject {
     private func saveProgress(trackID: UUID, position: TimeInterval) {
         guard let context else { return }
         let now = Date()
-        if let last = saveCache[trackID], now.timeIntervalSince(last) < 1 { return }
+        // 3 秒落一次盘就够（SwiftData 写一次要走 SQLite 事务 + WAL）。
+        // 以前是 1 秒一次，等于边播边每秒做一次磁盘写，主线程会被拖出顿挫；
+        // 进度本来就是"下次从哪儿接着听"，差几秒无所谓。
+        if let last = saveCache[trackID], now.timeIntervalSince(last) < 3 { return }
         saveCache[trackID] = now
 
         if let previous = lastProgress[trackID] {
@@ -1375,6 +1431,7 @@ final class AppState: ObservableObject {
     // MARK: - 下载管理
 
     func deleteDownload(_ track: Track) {
+        invalidateCaches()
         guard let local = track.localFileName,
               let url = NetdiskService.localURL(fileName: local) else { return }
         try? FileManager.default.removeItem(at: url)
@@ -1387,6 +1444,7 @@ final class AppState: ObservableObject {
 
     /// 连续熏听天数（今天没听也算断，从昨天往回数）
     var listeningStreak: Int {
+        if let streakCache { return streakCache }
         guard let context else { return 0 }
         let events = (try? context.fetch(FetchDescriptor<PlayEvent>())) ?? []
         guard !events.isEmpty else { return 0 }
@@ -1402,12 +1460,14 @@ final class AppState: ObservableObject {
             count += 1
             cursor = DateUtil.addingDays(-1, to: cursor)
         }
+        streakCache = count
         return count
     }
 
     // MARK: - 提示
 
-    func toast(_ message: String) {        toastMessage = message
+    func toast(_ message: String) {
+        toastMessage = message
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             if toastMessage == message { toastMessage = nil }

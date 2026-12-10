@@ -10,7 +10,6 @@ struct HomeView: View {
     @State private var showPlaylist = false
     @State private var showPlans = false
     @State private var showStats = false
-    @State private var showSettings = false
     @State private var month = Date()
     @State private var selectedDay = DateUtil.startOfDay(Date())
     /// 点任务卡进入「我的计划」时要定位到的那一个
@@ -46,7 +45,6 @@ struct HomeView: View {
                 PlanView(focusPlanID: focusPlanID).environmentObject(app)
             }
             .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }
-            .navigationDestination(isPresented: $showSettings) { SettingsView().environmentObject(app) }
         }
     }
 
@@ -54,7 +52,8 @@ struct HomeView: View {
 
     private var heroHeader: some View {
         HStack(alignment: .center, spacing: 12) {
-            CoverSlotView()
+            // 头像：圆形，和「我的」页共用同一份数据（在「我的」里点头像可换图）
+            AvatarView(store: .shared, size: 66)
 
             VStack(alignment: .leading, spacing: 3) {
                 FitText(text: "安安的学习日历", font: .system(size: 18, weight: .heavy), lines: 1)
@@ -63,8 +62,8 @@ struct HomeView: View {
             }
             Spacer(minLength: 4)
 
+            // 只留「最近学习」：设置入口收到「我的」页里，避免首页右上角堆按钮
             heroToolButton(title: "最近学习", symbol: "clock.fill") { showStats = true }
-            heroToolButton(title: "设置", symbol: "gearshape.fill") { showSettings = true }
         }
     }
 
@@ -256,49 +255,6 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, minHeight: 160)
         .padding()
         .cardSurface(radius: 20, shadow: false)
-    }
-}
-
-// MARK: - 顶部封面占位
-//
-// 没有图片资源：用渐变 + 表情 + 圆弧山丘拼一个"卡通封面"，
-// 既是封面位（以后换成绘本封面图即可），又能和背景的云朵山丘对上色。
-
-struct CoverSlotView: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(LinearGradient(colors: [Palette.sunLight, Palette.mintLight],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-
-            // 后景小山坡
-            VStack {
-                Spacer(minLength: 0)
-                Ellipse()
-                    .fill(Palette.mint.opacity(0.35))
-                    .frame(height: 26)
-                    .offset(y: 10)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-            // 小太阳
-            Circle()
-                .fill(Palette.sun.opacity(0.85))
-                .frame(width: 14, height: 14)
-                .offset(x: 19, y: -18)
-
-            // 主体形象（系统表情，随系统字体渲染，不需要资源文件）
-            Text("🐻")
-                .font(.system(size: 30))
-                .offset(y: -1)
-        }
-        .frame(width: 66, height: 66)
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Palette.hairline, lineWidth: 1)
-        )
-        .shadow(color: Palette.shadow.opacity(0.07), radius: 8, x: 0, y: 4)
-        .accessibilityHidden(true)
     }
 }
 

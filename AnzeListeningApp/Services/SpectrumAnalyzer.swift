@@ -9,25 +9,29 @@ import Combine
 /// 为什么不去监听 AVPlayer 的实时音频流（MTAudioProcessingTap）：
 /// 那条路要在音频渲染线程里做 FFT、再跨线程发布，代码复杂、真机行为还受
 /// 解码格式影响；一旦出问题就是"有声无动效"或者直接静音。
-/// 而这个 App 播的都是本地文件，完全可以一次读完走 FFT，把每秒 21 帧的
-/// 频段能量存下来（一首 5 分钟的歌约 6400 帧 × 32 段，内存 0.8 MB）。
-/// 之后视图按 `currentTime` 去查表 —— 时间对齐是精确的，AB 复读、
+/// 而这个 App 播的都是本地文件，完全可以一次读完走 FFT，把每秒 ≈10.7 帧的
+/// 频段能量存下来。之后视图按播放时间查表 —— 时间对齐是精确的，AB 复读、
 /// 倍速、拖动进度都会自然跟得上，而且对播放管线零侵入。
 ///
-/// 分析在后台线程做，一首 5 分钟的音频大概 0.3～1 秒出结果。
+/// 三个性能要点（上一版播放时会拖慢整机，都在这两点上）：
+/// 1. **帧表不走 `@Published`**：几万行的嵌套数组一旦发布，所有观察者都要重算一轮 body；
+///    动效那边是直接按帧读的，根本不需要"通知"。
+/// 2. 分析任务跑在 `.background` 优先级，并且**可取消**：换歌时旧任务必须马上退场，
+///    否则连点几首就是几个 FFT 循环同时抢 CPU。
+/// 3. 每 128 帧让出一次执行权（`Task.yield`），长文件的解码不会把几个核吃满。
 @MainActor
 final class SpectrumAnalyzer: ObservableObject {
 
     static let bandCount = 32
     static let emptyLevels = [Float](repeating: 0, count: bandCount)
 
-    /// 每帧一组的频段能量，值域 0…1
-    @Published private(set) var frames: [[Float]] = []
+    /// 每帧一组的频段能量，值域 0…1。**刻意不是 @Published**（见类注释）
+    private(set) var frames: [[Float]] = []
     /// 分析完成（用来区分"还在算"和"这首真的没有频谱"）
     @Published private(set) var isReady = false
 
     /// 相邻两帧的时间间隔（秒）
-    private(set) var frameStep: Double = 2048.0 / 44100.0
+    private(set) var frameStep: Double = 4096.0 / 44100.0
 
     private var loadTask: Task<Void, Never>?
     private var loadedURL: URL?
@@ -36,14 +40,13 @@ final class SpectrumAnalyzer: ObservableObject {
     func load(url: URL) {
         if loadedURL == url { return }
         loadedURL = url
+        loadTask?.cancel()
         frames = []
         isReady = false
-        loadTask?.cancel()
 
-        loadTask = Task.detached(priority: .utility) { [weak self] in
-            let result = SpectrumAnalyzer.analyze(url: url)
+        loadTask = Task.detached(priority: .background) { [weak self] in
+            let result = await SpectrumAnalyzer.analyze(url: url)
             guard !Task.isCancelled, let result else { return }
-            // 跨回主线程再赋值：`apply` 是 @MainActor 方法，await 会自动切回来
             await self?.apply(result)
         }
     }
@@ -72,9 +75,9 @@ final class SpectrumAnalyzer: ObservableObject {
 
     // MARK: - 分析
 
-    /// 4096 点 FFT / 2048 跳，44.1kHz 下约 21.5 帧/秒。
-    /// 帧率再高对肉眼没用，内存却会翻倍。
-    nonisolated static func analyze(url: URL) -> (frames: [[Float]], step: Double)? {
+    /// 4096 点 FFT / 4096 跳（顶部窗口 2048），44.1kHz 下约 10.7 帧/秒。
+    /// 帧率再高对肉眼没用（GPU 会在相邻两帧之间插值），内存和 CPU 却会翻倍。
+    nonisolated static func analyze(url: URL) async -> (frames: [[Float]], step: Double)? {
         guard let file = try? AVAudioFile(forReading: url) else { return nil }
         let format = file.processingFormat
         let sampleRate = format.sampleRate
@@ -82,12 +85,12 @@ final class SpectrumAnalyzer: ObservableObject {
 
         let bands = 32
         let fftSize = 2048
-        let hop = 2048
+        let hop = 4096
         let binCount = fftSize / 2
         let binHz = sampleRate / Double(fftSize)
 
         // 只分析前 30 分钟：一小时的文件也没人会在播放页盯频谱，
-        // 但分析它要吃掉几百 MB 内存。
+        // 但分析它要吃掉几百 MB 内存、并让设备热起来。
         let maxSeconds: Double = 1800
         let totalFrames = Int(min(Double(file.length), maxSeconds * sampleRate))
 
@@ -119,7 +122,7 @@ final class SpectrumAnalyzer: ObservableObject {
         defer { vDSP_destroy_fftsetup(setup) }
 
         var raw: [[Float]] = []
-        raw.reserveCapacity(totalFrames / hop + 1)
+        raw.reserveCapacity(totalFrames / hop + 2)
 
         var real = [Float](repeating: 0, count: binCount)
         var imag = [Float](repeating: 0, count: binCount)
@@ -127,7 +130,14 @@ final class SpectrumAnalyzer: ObservableObject {
         var mags = [Float](repeating: 0, count: binCount)
 
         var processed = 0
+        var iterations = 0
         while processed < totalFrames {
+            // 换歌了就别再算：每一步都查一次取消，长时间解码不会白烧 CPU
+            if Task.isCancelled { return nil }
+            iterations += 1
+            // 每 128 帧让出一次执行权，避免长时间占满后台核心
+            if iterations % 128 == 0 { await Task.yield() }
+
             let want = AVAudioFrameCount(min(hop, totalFrames - processed))
             buffer.frameLength = 0
             do { try file.read(into: buffer, frameCount: want) } catch { break }
@@ -135,10 +145,11 @@ final class SpectrumAnalyzer: ObservableObject {
             if got <= 0 { break }
             guard let channels = buffer.floatChannelData else { break }
             let channelCount = Int(format.channelCount)
+            // 顶部 2048 个采样做一帧；不足一帧的部分补零，避免末尾爆音
+            let usable = min(got, fftSize)
 
-            // 单声道化 + 加窗。不足一帧的部分补零，避免末尾出现爆音。
             for i in 0..<fftSize { windowed[i] = 0 }
-            for i in 0..<got {
+            for i in 0..<usable {
                 var sum: Float = 0
                 for c in 0..<channelCount { sum += channels[c][i] }
                 windowed[i] = (sum / Float(channelCount)) * window[i]
@@ -173,11 +184,15 @@ final class SpectrumAnalyzer: ObservableObject {
         }
 
         guard !raw.isEmpty else { return nil }
+        if Task.isCancelled { return nil }
 
         // 归一化基准取 99 分位而不是最大值：偶尔一声爆音不会把整首的动效压平。
+        // 抽样（每 4 帧取一帧）就够估分位，没必要把上百万个浮点数全排序一遍。
         var pool: [Float] = []
-        pool.reserveCapacity(raw.count * bands)
-        for row in raw { pool.append(contentsOf: row) }
+        pool.reserveCapacity(raw.count / 4 * bands + bands)
+        for (index, row) in raw.enumerated() where index % 4 == 0 {
+            pool.append(contentsOf: row)
+        }
         pool.sort()
         let reference = max(pool[min(pool.count - 1, Int(Double(pool.count) * 0.99))], 1e-6)
 

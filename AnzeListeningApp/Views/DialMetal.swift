@@ -298,11 +298,29 @@ final class DialMetalView: UIView {
         isOpaque = false
         backgroundColor = .clear
         isUserInteractionEnabled = false
-        // 关掉"等待下个 drawable"：宁可少画一帧，也不要卡主线程
         ml_setup(device)
+
+        // 退到后台就别再画：CADisplayLink 在后台会继续被调度，
+        // 而这时 drawable 往往拿不到，主线程会耗在等 drawable 上。
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(handleResignActive),
+                           name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(handleBecomeActive),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        link?.invalidate()
+    }
+
+    @objc private func handleResignActive() { stopLoop() }
+
+    @objc private func handleBecomeActive() {
+        if isRunning, window != nil { startLoop() }
+    }
 
     private func ml_setup(_ device: MTLDevice?) {
         guard let ml = metalLayer else { return }
@@ -310,7 +328,13 @@ final class DialMetalView: UIView {
         ml.pixelFormat = .bgra8Unorm
         ml.framebufferOnly = true
         ml.isOpaque = false
-        ml.allowsNextDrawableTimeout = false
+        // ⚠️ 必须保持 true（默认值）。
+        // 上一版写了 false，以为"不等待 drawable"更安全，实际相反：
+        // `nextDrawable()` 在拿不到 drawable 时会**一直阻塞**，而这个调用在主线程上。
+        // 一旦图层暂时不可呈现（被全屏页盖住、退后台、尺寸为 0），整个 App 直接冻住 ——
+        // 表现就是"播放时所有页面卡死、连打字都卡，暂停就好了"。
+        // true 表示最多等 1 秒就返回 nil，我们直接跳过这一帧。
+        ml.allowsNextDrawableTimeout = true
         ml.presentsWithTransaction = false
         updateDrawableSize()
     }
@@ -350,8 +374,9 @@ final class DialMetalView: UIView {
     private func startLoop() {
         guard link == nil, window != nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(step))
-        // ProMotion 上跑 120Hz；60Hz 设备自动封顶
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        // 60Hz 就够：频谱数据本身只有 10.7 帧/秒，GPU 还会在相邻帧之间插值。
+        // 120Hz 只是让同一个画面多算一遍，白白多吃一倍的 GPU 和内存带宽。
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         self.link = link
     }

@@ -35,23 +35,32 @@ struct ContentView: View {
 
     @ViewBuilder
     private var tabs: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.1, *) {
+            // iOS 26.1 起，用 `EmptyView` 条件隐藏已经**不管用**了：
+            // 附属槽会一直挂着一颗空的玻璃胶囊（录屏里那条空白悬浮窗）。
+            // 官方给的正解是 `tabViewBottomAccessory(isEnabled:content:)`，
+            // isEnabled 为 false 时系统连位置都不预留。
             baseTabs
-                // 播放条放进系统 Tab 栏上方的附属槽：
-                // 位置、玻璃、内边距、收起时的缩法全部由系统决定，
-                // 不再用 safeAreaInset 自己预留高度（那套预留正是家长门按钮被顶掉的原因）。
+                .tabViewBottomAccessory(isEnabled: hasTrack) {
+                    PlayerAccessory(audio: app.audio)
+                        .environmentObject(app)
+                }
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else if #available(iOS 26.0, *) {
+            // 26.0 上条件内容还是有效的（26.1 才有的回归）
+            baseTabs
                 .tabViewBottomAccessory {
                     PlayerAccessory(audio: app.audio)
                         .environmentObject(app)
                 }
-                // 全局折叠：当前页面往下滚 → Tab 栏与播放条一起收成一行；滚回顶部自动展开。
-                // 二级页（设置 / 计划 / 统计 / 播放列表）走的是同一个 TabView，同样生效。
                 .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             // iOS 26 以下没有附属槽，退回一条自绘播放条（贴在系统 Tab 栏上方）
             baseTabs
         }
     }
+
+    private var hasTrack: Bool { app.currentTrackID != nil }
 
     private var baseTabs: some View {
         TabView(selection: $app.selectedTab) {
