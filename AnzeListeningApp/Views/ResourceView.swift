@@ -17,6 +17,7 @@ struct ResourceView: View {
     @State private var multiSelect = false
     @State private var selection: Set<String> = []
     @State private var showDownloads = false
+    @State private var showActiveDownloads = false
     /// 正在下载的网盘文件 id → 进度
     /// 已废弃：进度统一由 AudioCache 按文件名发布，页面只读不写，
     /// 这样播放条触发的下载也能在资源页看到同一个进度。
@@ -82,6 +83,7 @@ struct ResourceView: View {
                 }
             }
             .sheet(isPresented: $showAuth) { authSheet }
+            .sheet(isPresented: $showActiveDownloads) { activeDownloadsSheet }
             .navigationDestination(isPresented: $showDownloads) { DownloadListView().environmentObject(app) }
         }
     }
@@ -142,6 +144,9 @@ struct ResourceView: View {
     }
 
     // MARK: - 工具栏
+    //
+    // 从左到右：刷新 / 已下载 / 下载中 —— 三个都是"看内容"的入口，贴在一起；
+    // 「多选」是编辑态开关，推到最右边，避免和查看类按钮混在一起误触。
     private var toolbar: some View {
         HStack(spacing: 8) {
             Button {
@@ -158,6 +163,41 @@ struct ResourceView: View {
             }
             .buttonStyle(.plain)
 
+            Button { showDownloads = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.circle").font(.system(size: 12, weight: .bold))
+                    FitText(text: "已下载", font: .system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(Palette.mint)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Palette.surface)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            // 下载中：有任务时带一个数字角标，没有任务也点得开（里页给出空状态）
+            Button { showActiveDownloads = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.to.line")
+                        .font(.system(size: 12, weight: .bold))
+                    FitText(text: "下载中", font: .system(size: 12, weight: .semibold))
+                    if !app.activeDownloads.isEmpty {
+                        FitText(text: "\(app.activeDownloads.count)",
+                                font: .system(size: 10, weight: .heavy), color: .white, lines: 1)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Palette.primary)
+                            .clipShape(Capsule())
+                    }
+                }
+                .foregroundStyle(app.activeDownloads.isEmpty ? Palette.textSub : Palette.primary)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Palette.surface)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
             Button { multiSelect.toggle(); selection.removeAll() } label: {
                 HStack(spacing: 5) {
                     Image(systemName: multiSelect ? "checkmark.circle.fill" : "checkmark.circle")
@@ -170,19 +210,6 @@ struct ResourceView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-
-            Button { showDownloads = true } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.down.circle").font(.system(size: 12, weight: .bold))
-                    FitText(text: "已下载", font: .system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(Palette.mint)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Palette.surface)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            Spacer(minLength: 4)
         }
     }
 
@@ -197,6 +224,83 @@ struct ResourceView: View {
             }.foregroundStyle(Palette.primary)
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - 下载中（弹窗）
+    //
+    // 数据源只有一个：AudioCache 的 `downloading / progress`。
+    // 所以不管是资源页点「下载所选」、播放时自动下载、还是后台预取下一首，
+    // 都会出现在这里 —— 家长不用猜"到底下到哪儿了"。
+
+    private var activeDownloadsSheet: some View {
+        NavigationStack {
+            Group {
+                if app.activeDownloads.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.system(size: 34, weight: .semibold))
+                            .foregroundStyle(Palette.textSub.opacity(0.7))
+                        FitText(text: "当前没有正在下载的音频",
+                                font: .system(size: 14, weight: .semibold),
+                                color: Palette.textSub, lines: 1)
+                        FitText(text: "在列表里点下载，或直接播放未下载的音频",
+                                font: .system(size: 11), color: Palette.textSub.opacity(0.8), lines: 1)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 8) {
+                            ForEach(app.activeDownloads) { item in
+                                downloadRow(item: item)
+                            }
+                            FitText(text: "下载完成后会自动出现在「已下载」里",
+                                    font: .system(size: 11), color: Palette.textSub, lines: 1)
+                                .padding(.top, 6)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                }
+            }
+            .background(Palette.appBg.ignoresSafeArea())
+            .navigationTitle("下载中")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showActiveDownloads = false }
+                        .foregroundStyle(Palette.primary)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func downloadRow(item: DownloadProgressItem) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Palette.primaryLight)
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Palette.primary)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 6) {
+                FitText(text: item.title,
+                        font: .system(size: 14, weight: .semibold), lines: 1)
+                ProgressView(value: min(max(item.progress, 0), 1))
+                    .progressViewStyle(.linear)
+                    .tint(Palette.primary)
+            }
+
+            FitText(text: "\(Int(min(max(item.progress, 0), 1) * 100))%",
+                    font: .system(size: 12, weight: .bold),
+                    color: Palette.primary, lines: 1, monospaced: true)
+                .frame(width: 44, alignment: .trailing)
+        }
+        .padding(12)
+        .background(Palette.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - 列表

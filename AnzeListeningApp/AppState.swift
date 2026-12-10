@@ -86,6 +86,18 @@ enum DayMark {
     case none, pending, done
 }
 
+/// 一条"正在下载"的记录（资源页「下载中」列表的模型）
+struct DownloadProgressItem: Identifiable, Equatable {
+    let name: String
+    let progress: Double
+    var id: String { name }
+    /// 去掉扩展名的标题，列表里比文件名好读
+    var title: String {
+        let value = (name as NSString).deletingPathExtension
+        return value.isEmpty ? name : value
+    }
+}
+
 /// 全局状态：把授权、网盘、播放器、听单、计划和每日任务串起来。
 @MainActor
 final class AppState: ObservableObject {
@@ -191,6 +203,7 @@ final class AppState: ObservableObject {
         repairLegacyEbbinghaus()
         refreshTodayTasks()
         loadDailySeconds()
+        restoreLastSession()
 
         audio.onSleepTimerFired = { [weak self] in
             Task { @MainActor in
@@ -205,6 +218,17 @@ final class AppState: ObservableObject {
         }
         audio.onPreviousTrack = { [weak self] in
             Task { @MainActor in self?.playPrevious() }
+        }
+        // 冷启动恢复了"上次播放"的记录，但播放器里还没有音频。
+        // 这时点悬浮窗/播放页的播放键，应该按记录把这首重新加载起来。
+        audio.onRequestReload = { [weak self] in
+            Task { @MainActor in
+                guard let self, let id = self.currentTrackID else { return }
+                await self.play(trackID: id,
+                                queue: self.playQueue,
+                                queueName: self.playQueueName,
+                                openPlayer: false)
+            }
         }
         // 播放器报错：**每份文件最多自动修一次**（删掉重下），之后再失败就只提示。
         // 之所以敢自动修：下载路径已经保证"系统解码器能打开才落盘"，
@@ -1088,8 +1112,15 @@ final class AppState: ObservableObject {
         let savedRate = saved?.rate ?? 1.0
 
         currentTrackID = trackID
-        playQueue = queue ?? queueIDs(on: Date())
+        // 队列不能是空的、也不能不包含当前这首：
+        // 顺序/随机播放"放完接下一首"完全依赖它，一旦这里漏了，
+        // 表现就是"放完一首就停住，按下一首也没反应"。
+        var resolvedQueue = queue ?? queueIDs(on: Date())
+        if resolvedQueue.isEmpty { resolvedQueue = [trackID] }
+        if !resolvedQueue.contains(trackID) { resolvedQueue.insert(trackID, at: 0) }
+        playQueue = resolvedQueue
         playQueueName = queueName
+        rememberLastSession(trackID: trackID)
         lastProgress[trackID] = resume
         pendingSeconds[trackID] = 0
         audio.currentTrackTitle = title
@@ -1271,13 +1302,17 @@ final class AppState: ObservableObject {
 
     /// auto = true 表示一首放完自动接下一首，不主动弹出播放页
     func playNext(auto: Bool = false) {
-        guard !playQueue.isEmpty else { return }
-        guard let nextID = nextTrackID(wrapping: true) else { return }
+        guard let currentID = currentTrackID else { return }
+        // 队列意外为空：当成"只有这一首"，从头再来一遍，别停在结尾让家长以为坏了
+        guard !playQueue.isEmpty, let nextID = nextTrackID(wrapping: true) else {
+            restartCurrent(openPlayer: !auto)
+            return
+        }
 
         // 兜底：队列只有一首（或随机抽回自己）时**从开头重播**。
         // 旧版这里走的是 play(trackID:) → 读到"上次停在结尾"的续播位置 →
         // 一开播就再次触发结束 → 无限闪烁，正是家长看到的现象。
-        if nextID == currentTrackID {
+        if nextID == currentID {
             restartCurrent(openPlayer: !auto)
             return
         }
@@ -1362,6 +1397,70 @@ final class AppState: ObservableObject {
         state.position = 0
         state.updatedAt = Date()
         try? context.save()
+    }
+
+    // MARK: - 上次播放的记忆（冷启动恢复）
+
+    /// 记住"上次在听哪一首、队列是什么"。只存 id，曲名等信息启动时从库里取。
+    ///
+    /// 为什么需要：`currentTrackID` 是内存里的状态，重启就没了，
+    /// 于是悬浮窗变成空白 —— 家长第二天打开 App 会以为"记录被清掉了"。
+    private func rememberLastSession(trackID: UUID) {
+        let defaults = UserDefaults.standard
+        defaults.set(trackID.uuidString, forKey: Self.lastTrackKey)
+        defaults.set(playQueue.map { $0.uuidString }, forKey: Self.lastQueueKey)
+        defaults.set(playQueueName, forKey: Self.lastQueueNameKey)
+    }
+
+    private static let lastTrackKey = "player.lastTrackID"
+    private static let lastQueueKey = "player.lastQueue"
+    private static let lastQueueNameKey = "player.lastQueueName"
+
+    /// 启动时把上次的记录摆回来（**不自动播放**，只让悬浮窗和播放页有内容可显示）。
+    /// 真正出声要等用户点播放 —— 那条路走 `audio.onRequestReload`。
+    private func restoreLastSession() {
+        guard currentTrackID == nil else { return }
+        let defaults = UserDefaults.standard
+        guard let raw = defaults.string(forKey: Self.lastTrackKey),
+              let id = UUID(uuidString: raw),
+              let track = track(byID: id) else { return }
+
+        let queue = (defaults.array(forKey: Self.lastQueueKey) as? [String])?
+            .compactMap { UUID(uuidString: $0) } ?? []
+        let position = savedPosition(of: id)
+
+        currentTrackID = id
+        playQueue = queue.contains(id) && !queue.isEmpty ? queue : [id]
+        // 队列名留空时播放条会显示"正在加载"（因为播放器其实还没加载），
+        // 这里给一句符合实情的说明，避免看起来像卡住了。
+        playQueueName = defaults.string(forKey: Self.lastQueueNameKey) ?? "上次收听"
+        if playQueueName.isEmpty { playQueueName = "上次收听" }
+        lastProgress[id] = position
+
+        audio.currentTrackTitle = track.title
+        audio.duration = track.duration
+        audio.currentTime = position
+        audio.status = .paused
+        audio.isLoading = false
+        audio.errorMessage = ""
+    }
+
+    /// 上次听到哪儿了（还没加载播放器，界面上先显示出来）
+    private func savedPosition(of trackID: UUID) -> TimeInterval {
+        guard let context else { return 0 }
+        let desc = FetchDescriptor<PlaybackState>(predicate: #Predicate { $0.trackID == trackID })
+        return (try? context.fetch(desc))?.first?.position ?? 0
+    }
+
+    // MARK: - 正在下载
+
+    /// 当前正在下载的音频（文件名 + 进度），资源页「下载中」用。
+    /// 进度只有一个来源（AudioCache），所以从播放条触发的下载这里也看得到。
+    var activeDownloads: [DownloadProgressItem] {
+        cache.downloading.map { name in
+            DownloadProgressItem(name: name, progress: cache.progress[name] ?? 0)
+        }
+        .sorted { $0.progress > $1.progress }
     }
 
     private func handleCompletion(trackID: UUID) {

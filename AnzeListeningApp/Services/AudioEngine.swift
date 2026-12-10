@@ -46,6 +46,12 @@ final class AudioEngine: ObservableObject {
 
     private var progressSink: ((TimeInterval) -> Void)?
     private var completionSink: (() -> Void)?
+    /// 这一首的"已播完"是否已经上报过 —— 通知与看门狗都会走到 handleEnd，
+    /// 必须只认第一次，否则一次播放结束会触发两次"下一首"。
+    private var endReported = false
+    /// 冷启动恢复了"上次播放"的记录，但播放器里还没有任何 item。
+    /// 这时按播放键不该静默什么都不发生，而是请上层按记录重新起播。
+    var onRequestReload: (() -> Void)?
     private var pendingResume: TimeInterval?
     private var didApplyResume = false
     private var currentURL: URL?
@@ -188,6 +194,7 @@ final class AudioEngine: ObservableObject {
         isABLooping = (a != nil && b != nil)
         progressSink = progress
         completionSink = completion
+        endReported = false
         pendingResume = resumeAt > 2 ? resumeAt : nil
         didApplyResume = (resumeAt <= 2)
         duration = 0
@@ -342,9 +349,19 @@ final class AudioEngine: ObservableObject {
 
         progressSink?(currentTime)
         syncNowPlaying()
+
+        // 兜底：系统通知偶尔会漏（播放器被自愈逻辑重建过、item 被替换、
+        // 通知在后台被合并……），漏掉一次就表现为"放完一首停在那里，不接下一首"。
+        // 进程里进度是准的，只要走到尾部就自己判一次结束。
+        // 拖动进度条期间 currentTime 是手指位置，不算"播放到了结尾"，必须排除。
+        if status == .playing, !isPreviewing, duration > 0, !endReported,
+           currentTime >= duration - 0.18 {
+            handleEnd()
+        }
     }
 
-    private func handleEnd() {
+    /// 一首放完了（系统通知与本类里的看门狗都会走到这里）。
+    func handleEnd() {
         if isABLooping, let a = aRatio, duration > 0 {
             abRepeatCount += 1
             seek(to: a * duration)
@@ -352,6 +369,10 @@ final class AudioEngine: ObservableObject {
             status = .playing
             return
         }
+        // 通知与看门狗可能同一首各来一次，只认第一次，
+        // 否则"顺序播放"会一口气跳两首。
+        guard !endReported else { return }
+        endReported = true
         status = .stopped
         isLoading = false
         completionSink?()
@@ -374,7 +395,12 @@ final class AudioEngine: ObservableObject {
     }
 
     func resume() {
-        guard player != nil else { return }
+        // 冷启动恢复的记录：播放器里还没有音频。
+        // 直接 return 会让家长"点了播放却没反应"，所以交给上层重新起播。
+        guard player != nil else {
+            onRequestReload?()
+            return
+        }
         if status == .paused || status == .stopped {
             // 已经播到结尾再点播放，必须先回开头：
             // 否则一 play 就立刻再次触发"播完"，界面表现为疯狂闪烁。
@@ -416,6 +442,8 @@ final class AudioEngine: ObservableObject {
         errorMessage = ""
         isLoading = false
         currentTime = 0
+        // 重新起播 = 这一首的"已结束"标记要清掉，否则看门狗会认为它永远不会结束
+        endReported = false
         player.pause()
         player.seek(to: CMTime(seconds: 0, preferredTimescale: 600),
                     toleranceBefore: .zero,
@@ -461,6 +489,7 @@ final class AudioEngine: ObservableObject {
         didApplyResume = false
         progressSink = nil
         completionSink = nil
+        endReported = false
         isLoading = false
         silentHits = 0
         frozenGuardHits = 0
