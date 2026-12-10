@@ -151,6 +151,10 @@ final class AppState: ObservableObject {
 
     /// 每日额度用完后被拦下时的提示（全局 alert 绑定，ContentView / PlayerView 各挂一次）
     @Published var limitAlert = false
+    /// 任务顺序变更的版本号。
+    /// 「今天要听」改的是 `DailyTaskItem.order`，而计划页的 @Query 只观察 Plan，
+    /// 必须显式发一次变更，否则拖完顺序界面不动（要等别的刷新才"跳"过来）。
+    @Published private(set) var taskOrderVersion = 0
 
     private var context: ModelContext?
     private var saveCache: [UUID: Date] = [:]
@@ -625,6 +629,7 @@ final class AppState: ObservableObject {
         for (index, item) in items.enumerated() { item.order = index }
         try? context.save()
         invalidateCaches()
+        taskOrderVersion += 1
     }
 
     private static func taskStatus(from status: ReviewStatus) -> TaskStatus {

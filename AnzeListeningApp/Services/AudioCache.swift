@@ -385,7 +385,8 @@ final class AudioCache: ObservableObject {
         try ensureDirectory()
         // 目标可能在网盘子目录里，先把它建出来
         try Self.ensureFolder(for: fileName)
-        progress[fileName] = 0
+        // 续传时先沿用暂停时的进度，条形不会从 62% 掉回 0 再涨上来
+        progress[fileName] = paused[fileName] ?? 0
         downloading.insert(fileName)
         paused[fileName] = nil
         defer {
