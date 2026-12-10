@@ -361,7 +361,7 @@ final class DialMetalView: UIView {
         let now = CACurrentMediaTime()
         let shown = timeline.time(at: now)
         let sweep = timeline.angle(at: now) * .pi / 180
-        let levels = analyzer?.levels(at: shown) ?? .empty
+        let levels = analyzer?.levels(at: shown) ?? DialLevels.empty
 
         var u = [Float](repeating: 0, count: 82)
         let width = Float(ml.drawableSize.width)
