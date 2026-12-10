@@ -38,7 +38,10 @@ struct ProfileView: View {
                 .padding(.bottom, 20)
                 .frame(maxWidth: Metrics.contentWidth(isPad: isPad))
                 .frame(maxWidth: .infinity)
+                // 滚动位置探针：放在 background 里，不占布局
+                .background(ScrollOffsetProbe(tab: .settings))
             }
+            .coordinateSpace(.named(ScrollOffsetProbe.space))
             .appBackdrop()
             .navigationBarHidden(true)
             .navigationDestination(isPresented: $showStats) { StatsView().environmentObject(app) }

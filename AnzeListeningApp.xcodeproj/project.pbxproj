@@ -38,6 +38,7 @@
 		D00000000000000000009007 /* AudioFileInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009006 /* AudioFileInspector.swift */; };
 		D00000000000000000009006 /* SpectrumAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009005 /* SpectrumAnalyzer.swift */; };
 		D00000000000000000009008 /* SpectrumDialView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009007 /* SpectrumDialView.swift */; };
+		D00000000000000000009009 /* BottomDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000009008 /* BottomDock.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -73,6 +74,7 @@
 		C00000000000000000009006 /* AudioFileInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Services/AudioFileInspector.swift; sourceTree = "<group>"; };
 		C00000000000000000009005 /* SpectrumAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Services/SpectrumAnalyzer.swift; sourceTree = "<group>"; };
 		C00000000000000000009007 /* SpectrumDialView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Views/SpectrumDialView.swift; sourceTree = "<group>"; };
+		C00000000000000000009008 /* BottomDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnzeListeningApp/Views/BottomDock.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -89,6 +91,7 @@
 		B00000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				C00000000000000000009008 /* BottomDock.swift */,
 				C00000000000000000009005 /* SpectrumAnalyzer.swift */,
 				C00000000000000000009007 /* SpectrumDialView.swift */,
 				C00000000000000000009004 /* AppBackdrop.swift */,
@@ -249,6 +252,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D00000000000000000009009 /* BottomDock.swift in Sources */,
 				D00000000000000000009006 /* SpectrumAnalyzer.swift in Sources */,
 				D00000000000000000009008 /* SpectrumDialView.swift in Sources */,
 				D00000000000000000009005 /* AppBackdrop.swift in Sources */,

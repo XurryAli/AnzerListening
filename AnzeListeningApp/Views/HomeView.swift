@@ -37,7 +37,10 @@ struct HomeView: View {
                 .padding(.bottom, 100)
                 .frame(maxWidth: Metrics.contentWidth(isPad: isPad))
                 .frame(maxWidth: .infinity)
+                // 滚动位置探针：放在 background 里，不占布局（不会多出一段间距）
+                .background(ScrollOffsetProbe(tab: .home))
             }
+            .coordinateSpace(.named(ScrollOffsetProbe.space))
             // 卡通背景：与顶部封面占位呼应（同一套配色、同样的圆头山丘与云朵）
             .appBackdrop()
             .toolbar(.hidden, for: .navigationBar)
