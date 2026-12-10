@@ -165,7 +165,7 @@ struct PlanCardView: View {
                          isEbbinghaus ? Palette.purple : Palette.primary,
                          isEbbinghaus ? Palette.purpleLight : Palette.primaryLight)
                     if summary.isPaused {
-                        pill("已暂停", Palette.textSub, Palette.appBg)
+                        pill("已暂停", Palette.textSub, Palette.field)
                     }
                     FitText(text: "第 \(todayIndex)/\(summary.totalDays) 天",
                             font: .system(size: 11), color: Palette.textSub, lines: 1)
@@ -251,7 +251,7 @@ struct PlanCardView: View {
             }
         }
         .padding(12)
-        .background(Palette.appBg)
+        .background(Palette.field)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .padding(.horizontal, 14)
     }
@@ -445,7 +445,7 @@ struct PlanCardView: View {
                 FitText(text: summary.isPaused ? "恢复计划" : "暂停计划",
                         font: .system(size: 12, weight: .bold), color: Palette.text, lines: 1, alignment: .center)
                     .frame(maxWidth: .infinity, minHeight: 38)
-                    .background(Palette.appBg)
+                    .background(Palette.field)
                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
             .buttonStyle(.plain)

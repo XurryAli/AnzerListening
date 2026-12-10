@@ -270,7 +270,7 @@ struct PlaylistListView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .background(Palette.appBg)
+        .background(Palette.field)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

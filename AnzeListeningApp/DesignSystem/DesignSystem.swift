@@ -11,9 +11,13 @@ import UIKit
 // 强调色整体提亮 8~15% 并降低饱和度，避免在暗背景上刺眼。
 
 enum Palette {
-    static let appBg        = Color(light: "FFFBF5", dark: "14161B")  // 暖奶油底 / 暖调近黑
+    /// 页面底色：浅色纯白 / 深色纯黑（跟随系统自动切）
+    static let appBg        = Color(light: "FFFFFF", dark: "000000")
     static let surface      = Color(light: "FFFFFF", dark: "1F242C")  // 卡片
-    static let surfaceSoft  = Color(light: "FFF7EC", dark: "262C35")  // 次级卡片（凹陷感）
+    /// 卡片内部的凹陷区（输入框、未选中的分段、空状态块）。
+    /// 页面是纯白，卡片也是纯白，这种地方必须比卡片略灰一档才有"凹陷"的层次。
+    static let field        = Color(light: "F4F5F8", dark: "171A1F")
+    static let surfaceSoft  = Color(light: "F7F8FA", dark: "262C35")  // 次级卡片
     static let primary      = Color(light: "FF6B4A", dark: "FF7C5C")  // 珊瑚橙 · 主操作
     static let primaryDark  = Color(light: "DC4A2C", dark: "FFA78F")
     static let primaryLight = Color(light: "FFE8E1", dark: "3A2621")
@@ -27,17 +31,17 @@ enum Palette {
     static let sunLight     = Color(light: "FFF4D6", dark: "352C15")
     static let purple       = Color(light: "A78BFA", dark: "B49BFF")  // 薰衣草紫 · 统计/家长
     static let purpleLight  = Color(light: "F0EBFF", dark: "26203D")
-    static let text         = Color(light: "2C3E50", dark: "F1F4F8")
-    static let textSub      = Color(light: "7A8899", dark: "9AA7B6")
-    static let line         = Color(light: "F0E6D8", dark: "2E3541")
+    static let text         = Color(light: "1B1D21", dark: "F1F4F8")
+    static let textSub      = Color(light: "737B87", dark: "9AA7B6")
+    static let line         = Color(light: "E9EBEF", dark: "2E3541")
     /// 图标底板：听单页统一用的浅蓝（#E7F1FB），深色下压成暗蓝，保证图标仍然是亮的
     static let iconTile     = Color(light: "E7F1FB", dark: "1B2A3A")
 
     /// 阴影：浅色用黑、深色几乎不可见（改用描边提层次）
     static let shadow       = Color(light: "2C3E50", dark: "000000")
-    /// 卡片描边：浅色不用，深色靠 1pt 高光边勾出轮廓
-    /// 注意 `Color(hex:)` 对 8 位十六进制按 **AARRGGBB** 解析，所以高光白是 `14FFFFFF`
-    static let hairline     = Color(light: "00000000", dark: "14FFFFFF")
+    /// 卡片描边：页面与卡片现在都是纯白，靠这道 8% 的黑边勾出轮廓（深色下是 8% 白）
+    /// 注意 `Color(hex:)` 对 8 位十六进制按 **AARRGGBB** 解析，所以 8% 黑是 `14000000`
+    static let hairline     = Color(light: "14000000", dark: "14FFFFFF")
 }
 
 // MARK: - 尺寸常量
@@ -219,6 +223,34 @@ struct BareIcon: View {
             .frame(width: max(size + 6, 28), height: max(size + 6, 28)) // 固定占位，防挤占
             .fixedSize()
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 播放 / 暂停图标（零残影）
+//
+// 「点了播放/暂停会有一帧残影，很卡」的根因不是性能，是**隐式动画**：
+// 旧写法是 `if 正在播 { pause } else { play }`，两个分支会真的插拔视图，
+// 而 ButtonStyle 里的 `.animation(_:value: isPressed)` 恰好在同一拍把
+// 这个事务标成"要动画" —— 于是旧图标淡出、新图标淡入，中间那一帧就是残影。
+//
+// 现在：两个字形**始终都在**视图树里，只切 opacity；并用 transaction
+// 把这一支的动画彻底关掉。没有插拔、没有淡入淡出，切换就是干净的一帧。
+
+struct PlayPauseGlyph: View {
+    var isPlaying: Bool
+    var size: CGFloat = 18
+    var weight: Font.Weight = .semibold
+    var color: Color = Palette.text
+
+    var body: some View {
+        ZStack {
+            Image(systemName: "play.fill").opacity(isPlaying ? 0 : 1)
+            Image(systemName: "pause.fill").opacity(isPlaying ? 1 : 0)
+        }
+        .font(.system(size: size, weight: weight))
+        .foregroundStyle(color)
+        .transaction { $0.disablesAnimations = true }
+        .accessibilityHidden(true)
     }
 }
 
@@ -478,7 +510,7 @@ struct SegmentedChips<T: Hashable & Identifiable>: View {
             }
         }
         .padding(4)
-        .background(Palette.appBg)
+        .background(Palette.field)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }

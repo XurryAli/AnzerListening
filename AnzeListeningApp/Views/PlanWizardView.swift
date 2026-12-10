@@ -123,7 +123,7 @@ struct PlanWizardView: View {
                                                 lines: 1, alignment: .center)
                                     }
                                     .frame(maxWidth: .infinity, minHeight: 66)
-                                    .background(mode == m ? Palette.primaryLight : Palette.appBg)
+                                    .background(mode == m ? Palette.primaryLight : Palette.field)
                                     .foregroundStyle(mode == m ? Palette.primaryDark : Palette.textSub)
                                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -306,7 +306,7 @@ struct PlanWizardView: View {
                         color: active ? Palette.primaryDark.opacity(0.8) : Palette.textSub, lines: 1, alignment: .center)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(active ? Palette.primaryLight : Palette.appBg)
+            .background(active ? Palette.primaryLight : Palette.field)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(active ? Palette.primary : Color.clear, lineWidth: 1.5))
@@ -383,7 +383,7 @@ struct PlanWizardView: View {
                                                 lines: 1, alignment: .center)
                                     }
                                     .frame(width: 44, height: 50)
-                                    .background(selectedDay == day ? Palette.primaryLight : Palette.appBg)
+                                    .background(selectedDay == day ? Palette.primaryLight : Palette.field)
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
@@ -587,7 +587,7 @@ struct PlanWizardView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .background(Palette.appBg)
+            .background(Palette.field)
         }
     }
 

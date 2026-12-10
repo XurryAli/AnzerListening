@@ -23,8 +23,12 @@ struct PlayerView: View {
     @State private var dragRatio: CGFloat?
     /// 松手后到播放头追上来之前，继续显示手指位置，避免"回跳一下再跳过去"
     @State private var settleRatio: CGFloat?
+    /// 乐观状态：手指抬起就把播放键换成目标态，不等音频引擎回传（否则会慢半拍）
+    @State private var optimistic: Bool?
 
     private var isPad: Bool { sizeClass == .regular }
+    /// 播放键实际显示的状态：乐观态优先
+    private var isPlayingUI: Bool { optimistic ?? (audio.status == .playing) }
     private var rates: [Double] { settingsQuery.first?.playbackRateOptions ?? [0.6, 0.8, 1.0, 1.2, 1.5] }
     private var queueCount: Int { app.playQueue.count }
     private var queueIndex: Int {
@@ -85,6 +89,11 @@ struct PlayerView: View {
         // 整个播放页固定深色：沉浸感 + 白字在浅色系统下也可读。
         // 只影响这一层，退出播放页后其它页面照常跟随系统。
         .preferredColorScheme(.dark)
+        // 引擎回传了正确状态就撤掉乐观态（图标从此跟真实播放状态走）
+        .onChange(of: audio.status) { _, new in
+            if let target = optimistic, (new == .playing) == target { optimistic = nil }
+        }
+        .onChange(of: app.currentTrackID) { _, _ in optimistic = nil }
         .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
         .sheet(isPresented: $showQueue) { queueSheet }
     }
@@ -379,7 +388,7 @@ struct PlayerView: View {
 
             Button {
                 if app.preparing { return }
-                if hasFailure { retry() } else { audio.toggle() }
+                if hasFailure { retry() } else { togglePlay() }
             } label: {
                 ZStack {
                     // 取消橙色圆底：中间的动效本身就是全场最亮的元素，
@@ -387,18 +396,18 @@ struct PlayerView: View {
                     if app.preparing {
                         ProgressView().tint(.white).scaleEffect(1.15)
                     } else {
-                        Image(systemName: hasFailure ? "arrow.clockwise"
-                              : (audio.status == .playing ? "pause.fill" : "play.fill"))
-                            .font(.system(size: 34, weight: .medium))
-                            .foregroundStyle(.white)
+                        playGlyph
                     }
                 }
                 .frame(width: 66, height: 66)
                 .contentShape(Rectangle())
+                // 播放/暂停/失败图标之间切换一律不动画：
+                // 一旦被动画插值，两个字形会同时出现在同一帧里 —— 那就是残影。
+                .transaction { $0.disablesAnimations = true }
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
-            .accessibilityLabel(hasFailure ? "重新加载" : (audio.status == .playing ? "暂停" : "播放"))
+            .accessibilityLabel(hasFailure ? "重新加载" : (isPlayingUI ? "暂停" : "播放"))
 
             transportButton(symbol: "goforward.15", size: 22) { audio.skip(seconds: 15) }
                 .accessibilityLabel("前进 15 秒")
@@ -419,6 +428,30 @@ struct PlayerView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    /// 中间大键的字形：播放/暂停 + 失败重试图标，两个常驻、只切 opacity。
+    /// 这样切换时不会有"两个图标叠在一起"的过渡帧（残影的来源）。
+    private var playGlyph: some View {
+        ZStack {
+            PlayPauseGlyph(isPlaying: isPlayingUI, size: 34, weight: .medium, color: .white)
+                .opacity(hasFailure ? 0 : 1)
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(.white)
+                .opacity(hasFailure ? 1 : 0)
+        }
+        .transaction { $0.disablesAnimations = true }
+    }
+
+    private func togglePlay() {
+        optimistic = !isPlayingUI
+        audio.toggle()
+        // 兜底：1 秒内引擎没回传预期状态就撤掉乐观态，图标不会一直停在错的字形
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if let target = optimistic, (audio.status == .playing) != target { optimistic = nil }
+        }
     }
 
     // MARK: - 播放列表（半屏面板，向下拖即收起）

@@ -97,7 +97,7 @@ struct SettingsView: View {
                         .multilineTextAlignment(.center)
                         .font(.system(size: 24, weight: .bold))
                         .frame(height: 54)
-                        .background(Palette.appBg)
+                        .background(Palette.field)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)

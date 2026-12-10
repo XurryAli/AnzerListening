@@ -128,7 +128,8 @@ struct PlayerAccessory: View {
 
     private var cover: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            // 圆形封面（原来是 8pt 圆角的方形，在系统附属槽的胶囊里显得"方方正正"）
+            Circle()
                 .fill(LinearGradient(colors: [Palette.primary, Palette.primaryDark],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
             if busy {
@@ -142,6 +143,8 @@ struct PlayerAccessory: View {
             }
         }
         .frame(width: coverSide, height: coverSide)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.white.opacity(0.30), lineWidth: 1))
     }
 
     @ViewBuilder
@@ -171,17 +174,18 @@ struct PlayerAccessory: View {
     private var playButton: some View {
         Button { toggle() } label: {
             ZStack {
+                // 两个字形常驻、只切 opacity —— 不再是 if/else 插拔视图，
+                // 也就不会出现"旧图标淡出、新图标淡入"的残影帧。
+                PlayPauseGlyph(isPlaying: isPlaying, size: 18,
+                               weight: .semibold, color: Palette.text)
+                    .opacity(busy ? 0 : 1)
                 if busy {
                     ProgressView().tint(Palette.text).scaleEffect(0.6)
-                } else {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Palette.text)
-                        .contentTransition(.identity)
                 }
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+            .transaction { $0.disablesAnimations = true }
         }
         .buttonStyle(InstantPressStyle())
         .accessibilityLabel(isPlaying ? "暂停" : "播放")
@@ -303,19 +307,16 @@ struct MiniPlayerBar: View {
     private var playButton: some View {
         Button { toggle() } label: {
             ZStack {
+                PlayPauseGlyph(isPlaying: isPlaying, size: 17,
+                               weight: .bold, color: Palette.text)
+                    .opacity(busy ? 0 : 1)
                 if busy {
-                    ProgressView()
-                        .tint(Palette.text)
-                        .scaleEffect(0.62)
-                } else {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(Palette.text)
-                        .contentTransition(.identity)
+                    ProgressView().tint(Palette.text).scaleEffect(0.62)
                 }
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+            .transaction { $0.disablesAnimations = true }
         }
         .buttonStyle(InstantPressStyle())
         .accessibilityLabel(isPlaying ? "暂停" : "播放")
