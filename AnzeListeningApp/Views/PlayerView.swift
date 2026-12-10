@@ -20,9 +20,9 @@ struct PlayerView: View {
     @State private var showSleepTimer = false
     @State private var showQueue = false
     /// 拖动进度时的手指位置（0...1）。非空 = 正在拖，进度条只跟着手指走。
-    /// 旧版在 `onChanged` 里直接 seek，播放器的定时回调又不停改写 currentTime，
-    /// 两个来源互相拉扯就是"拖进度条发抖"的根因。
     @State private var dragRatio: CGFloat?
+    /// 松手后到播放头追上来之前，继续显示手指位置，避免"回跳一下再跳过去"
+    @State private var settleRatio: CGFloat?
 
     private var isPad: Bool { sizeClass == .regular }
     private var rates: [Double] { settingsQuery.first?.playbackRateOptions ?? [0.6, 0.8, 1.0, 1.2, 1.5] }
@@ -37,9 +37,11 @@ struct PlayerView: View {
     private var failureText: String { app.playFailure.isEmpty ? audio.errorMessage : app.playFailure }
 
     // 深色页面里自己的"墨色"，不跟着系统浅色模式变
-    private let ink = Color.white
-    private let inkSub = Color.white.opacity(0.58)
-    private let inkFaint = Color.white.opacity(0.34)
+    private var ink = Color.white
+    private var inkSub = Color.white.opacity(0.58)
+    private var inkFaint = Color.white.opacity(0.34)
+    /// 功能键常态色：浅灰。深色底上用纯白会四条一起"发亮"，反而显得吵
+    private var inkDim = Color.white.opacity(0.56)
 
     var body: some View {
         GeometryReader { geo in
@@ -157,11 +159,19 @@ struct PlayerView: View {
     private var seekRatio: CGFloat {
         if let dragRatio { return dragRatio }
         guard audio.duration > 0 else { return 0 }
-        return CGFloat(min(max(audio.currentTime / audio.duration, 0), 1))
+        let ratio = CGFloat(min(max(audio.currentTime / audio.duration, 0), 1))
+        // 松手后 seek 是异步的：播放头可能还停在旧位置几帧。
+        // 这期间继续显示手指位置，宁可"等它一下"，也不要回跳一次再跳回来。
+        if let settleRatio, abs(ratio - settleRatio) > 0.012 { return settleRatio }
+        return ratio
     }
 
     private var displaySeconds: TimeInterval {
         if let dragRatio, audio.duration > 0 { return Double(dragRatio) * audio.duration }
+        if let settleRatio, audio.duration > 0,
+           abs(audio.currentTime / audio.duration - Double(settleRatio)) > 0.012 {
+            return Double(settleRatio) * audio.duration
+        }
         return audio.currentTime
     }
 
@@ -169,49 +179,47 @@ struct PlayerView: View {
         VStack(spacing: 6) {
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
-                let ratio = seekRatio
-                let aRatio = audio.aRatio
-                let bRatio = audio.bRatio
 
-                ZStack(alignment: .leading) {
-                    Capsule().fill(ink.opacity(0.20)).frame(height: 4)
-
-                    // A–B 区间：整段铺一层淡色，一眼看出复读在哪一段
-                    if let a = aRatio, let b = bRatio, b > a {
-                        Capsule()
-                            .fill(Palette.primary.opacity(0.55))
-                            .frame(width: max(width * CGFloat(b - a), 2), height: 4)
-                            .offset(x: width * CGFloat(a))
-                    }
-
-                    Capsule()
-                        .fill(ink.opacity(0.94))
-                        .frame(width: max(width * ratio, 0), height: 4)
-
-                    if let a = aRatio { abMarker(x: width * CGFloat(a), width: width, isB: false) }
-                    if let b = bRatio { abMarker(x: width * CGFloat(b), width: width, isB: true) }
-
-                    Circle()
-                        .fill(ink)
-                        .frame(width: 11, height: 11)
-                        .offset(x: min(max(width * ratio - 5.5, 0), max(width - 11, 0)))
-                }
-                .frame(height: 22)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            guard audio.duration > 0 else { return }
-                            let x = min(max(value.location.x, 0), width)
-                            dragRatio = x / width
-                        }
-                        .onEnded { value in
-                            guard audio.duration > 0 else { dragRatio = nil; return }
-                            let x = min(max(value.location.x, 0), width)
-                            audio.seek(to: Double(x / width) * audio.duration)
-                            dragRatio = nil
-                        }
-                )
+                // 整根进度条（轨道 / A-B 区间 / 已播放 / 打点 / 滑块）在**一次 Canvas 绘制**里画完。
+                // 以前是 5 个独立视图叠 ZStack：拖动时每个都在改 frame / offset，
+                // 任何一帧的布局或隐式动画错位都会看起来"闪"。Canvas 只有一个绘制批次，
+                // 不存在错位，也没法被隐式动画插值。
+                SeekTrack(ratio: min(max(seekRatio, 0), 1),
+                          a: audio.aRatio,
+                          b: audio.bRatio)
+                    .frame(width: width, height: 22)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard audio.duration > 0 else { return }
+                                let x = min(max(value.location.x, 0), width)
+                                let ratio = x / width
+                                dragRatio = ratio
+                                settleRatio = nil
+                                // 只更新显示时间，真 seek 留到松手 —— 拖动中每秒 30 次 seek
+                                // 会把音频卡成幻灯片
+                                audio.previewSeek(to: Double(ratio) * audio.duration)
+                            }
+                            .onEnded { value in
+                                guard audio.duration > 0 else {
+                                    dragRatio = nil
+                                    return
+                                }
+                                let x = min(max(value.location.x, 0), width)
+                                let ratio = x / width
+                                let target = Double(ratio) * audio.duration
+                                dragRatio = nil
+                                settleRatio = ratio
+                                audio.endPreviewSeek()
+                                audio.seek(to: target)
+                                // 兜底：万一播放器没能停在目标位置，0.9 秒后交还给真实进度
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 900_000_000)
+                                    if settleRatio == ratio { settleRatio = nil }
+                                }
+                            }
+                    )
             }
             .frame(height: 22)
 
@@ -233,21 +241,13 @@ struct PlayerView: View {
         }
     }
 
-    /// 进度条上的 A / B 打点：竖一截出来，位置一眼可见
-    private func abMarker(x: CGFloat, width: CGFloat, isB: Bool) -> some View {
-        Capsule()
-            .fill(isB ? Palette.primaryDark : Palette.primary)
-            .frame(width: 3, height: 18)
-            .offset(x: min(max(x - 1.5, 0), max(width - 3, 0)))
-            .allowsHitTesting(false)
-    }
-
     // MARK: - 音频信息区
 
     private var titleBlock: some View {
         VStack(spacing: 5) {
+            // 曲名不加粗：文件名本身就长，加粗在深色底上会"糊"，细一点更清爽
             FitText(text: audio.currentTrackTitle.isEmpty ? "—" : audio.currentTrackTitle,
-                    font: .system(size: 20, weight: .bold), color: ink,
+                    font: .system(size: 18, weight: .regular), color: ink.opacity(0.96),
                     lines: 2, alignment: .center)
                 .frame(maxWidth: .infinity)
             FitText(text: subtitleText,
@@ -326,19 +326,20 @@ struct PlayerView: View {
         }
     }
 
-    /// 四个键等分宽度。深色底上不放卡片底 —— 图标与文字本身是白的，
-    /// 点击后切换成主题色（和分区图里"白色文字，点击后切换图标和文字"一致）。
+    /// 四个键等分宽度。常态是**浅灰**（安静，不抢中间那块动效的注意力），
+    /// 激活时变成**白色**（不是以前的橙色：深色底下橙字和紫色动效打架）。
+    /// 图标用 .light 粗细，细一档之后深色底上反而更清楚。
     private func toolCell(symbol: String, title: String, caption: String, active: Bool) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(active ? Palette.primary : ink.opacity(0.92))
+                .font(.system(size: 17, weight: .light))
+                .foregroundStyle(active ? ink : inkDim)
                 .frame(height: 19)
-            FitText(text: title, font: .system(size: 13, weight: .semibold),
-                    color: active ? Palette.primary : ink.opacity(0.92),
+            FitText(text: title, font: .system(size: 12.5, weight: .regular),
+                    color: active ? ink : inkDim,
                     lines: 1, minScale: 0.8, alignment: .center)
-            FitText(text: caption, font: .system(size: 9.5),
-                    color: active ? Palette.primary.opacity(0.85) : inkFaint,
+            FitText(text: caption, font: .system(size: 9.5, weight: .regular),
+                    color: active ? ink.opacity(0.62) : inkFaint,
                     lines: 1, minScale: 0.8, alignment: .center)
         }
         .frame(maxWidth: .infinity)
@@ -379,19 +380,19 @@ struct PlayerView: View {
                 if hasFailure { retry() } else { audio.toggle() }
             } label: {
                 ZStack {
-                    Circle().fill(Palette.primary)
-                    Circle().stroke(ink.opacity(0.16), lineWidth: 1)
+                    // 取消橙色圆底：中间的动效本身就是全场最亮的元素，
+                    // 再垫一个实心橙圆就是两块光源在抢。纯白图标更干净。
                     if app.preparing {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(.white).scaleEffect(1.15)
                     } else {
                         Image(systemName: hasFailure ? "arrow.clockwise"
                               : (audio.status == .playing ? "pause.fill" : "play.fill"))
-                            .font(.system(size: 25, weight: .bold))
+                            .font(.system(size: 34, weight: .medium))
                             .foregroundStyle(.white)
                     }
                 }
                 .frame(width: 66, height: 66)
-                .shadow(color: Palette.primary.opacity(0.45), radius: 16, y: 6)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
@@ -625,5 +626,72 @@ struct PlayerView: View {
         .presentationDetents([.medium])
         .presentationBackground(.ultraThinMaterial)
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - 进度条本体
+
+/// 一整根进度条在**一次 Canvas 绘制**里画完。
+///
+/// 旧实现是 5 个独立视图叠在 ZStack 里（轨道 / A-B 区 / 已播放 / 两个打点 / 滑块），
+/// 拖动时每一帧都在改 frame 与 offset。只要有一个视图的布局或隐式动画慢半拍，
+/// 视觉上就是"整根条闪一下"。Canvas 只有一个绘制批次：
+/// 没有布局、没有子视图、也没法被隐式动画插值，物理上不可能错位。
+private struct SeekTrack: View {
+    var ratio: CGFloat
+    var a: Double?
+    var b: Double?
+
+    private let trackHeight: CGFloat = 4
+    private let knobSize: CGFloat = 12
+
+    var body: some View {
+        Canvas { context, size in
+            let width = size.width
+            let midY = size.height / 2
+            let track = CGRect(x: 0, y: midY - trackHeight / 2,
+                               width: width, height: trackHeight)
+            let radius = trackHeight / 2
+
+            // 轨道
+            context.fill(Path(roundedRect: track, cornerRadius: radius),
+                         with: .color(.white.opacity(0.20)))
+
+            // A–B 区间：整段铺一层淡色，一眼看出复读在哪一段
+            if let a, let b, b > a {
+                let x0 = width * CGFloat(a)
+                let x1 = width * CGFloat(b)
+                context.fill(Path(roundedRect: CGRect(x: x0, y: midY - trackHeight / 2,
+                                                      width: max(x1 - x0, trackHeight),
+                                                      height: trackHeight),
+                                 cornerRadius: radius),
+                             with: .color(Palette.primary.opacity(0.55)))
+            }
+
+            // 已播放段
+            let played = min(max(width * ratio, 0), width)
+            if played > 0.5 {
+                context.fill(Path(roundedRect: CGRect(x: 0, y: midY - trackHeight / 2,
+                                                      width: played, height: trackHeight),
+                                 cornerRadius: radius),
+                             with: .color(.white.opacity(0.95)))
+            }
+
+            // A / B 打点：竖一截出来，位置一眼可见
+            for (value, color) in [(a, Palette.primary), (b, Palette.primaryDark)] {
+                guard let value else { continue }
+                let x = min(max(width * CGFloat(value), 0), width)
+                context.fill(Path(roundedRect: CGRect(x: x - 1.5, y: midY - 9,
+                                                     width: 3, height: 18),
+                                  cornerRadius: 1.5),
+                             with: .color(color))
+            }
+
+            // 滑块
+            let knobX = min(max(played - knobSize / 2, 0), max(width - knobSize, 0))
+            context.fill(Path(ellipseIn: CGRect(x: knobX, y: midY - knobSize / 2,
+                                               width: knobSize, height: knobSize)),
+                         with: .color(.white))
+        }
     }
 }

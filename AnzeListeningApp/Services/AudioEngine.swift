@@ -89,6 +89,19 @@ final class AudioEngine: ObservableObject {
     /// 当前文件被"重建播放器"的次数上限
     private var rebuildCount = 0
 
+    // MARK: 拖动进度条
+    //
+    // 「拖进度条闪烁」两个来源，都在这里解决：
+    // 1. 拖动时如果只靠视图里的临时状态（dragRatio）显示，这个状态一旦短暂丢失一帧，
+    //    界面就退回真实播放位置 —— 表现为整根进度条"闪回"一下再弹回来。
+    //    所以拖动期间让 `currentTime` 本身就等于手指位置（previewSeek），
+    //    任何回退路径拿到的都是同一个值。
+    // 2. `AVPlayer.seek` 是异步的，周期观察者可能还会送来**seek 之前**的旧时间，
+    //    松手后进度条就会先回跳再前进。用 seekTarget 在 0.7 秒窗口内把旧值丢掉。
+    private var isPreviewing = false
+    private var seekTarget: TimeInterval?
+    private var seekIssuedAt: Date?
+
     // MARK: 睡眠定时
     private var sleepDeadline: Date?
     private var sleepTicker: Timer?
@@ -301,8 +314,18 @@ final class AudioEngine: ObservableObject {
 
     private func tick(time: CMTime) {
         guard status == .playing else { return }
+        // 拖动进度条期间，真实播放位置每秒还会跳 4 次。
+        // 一律忽略，否则界面就在"手指位置"和"真实播放点"之间来回闪。
+        guard !isPreviewing else { return }
         let raw = time.seconds
         guard raw.isFinite, raw >= 0 else { return }
+        // seek 刚发出时，观察者送来的可能还是跳转前的位置：直接丢掉，
+        // 否则松手瞬间进度条会先"回跳"一下再跳到目标位置（录屏里那次闪烁）。
+        if let target = seekTarget {
+            let age = Date().timeIntervalSince(seekIssuedAt ?? .distantPast)
+            if abs(raw - target) > 0.4, age < 0.7 { return }
+            seekTarget = nil
+        }
         currentTime = min(max(raw, 0), duration > 0 ? duration : raw)
 
         if isABLooping, let a = aRatio, let b = bRatio, b > a, duration > 0 {
@@ -338,6 +361,8 @@ final class AudioEngine: ObservableObject {
 
     func pause() {
         guard status == .playing else { return }
+        isPreviewing = false
+        seekTarget = nil
         player?.pause()
         status = .paused
         stopSessionGuard()
@@ -420,6 +445,9 @@ final class AudioEngine: ObservableObject {
         player = nil
         playerItem = nil
         currentURL = nil
+        isPreviewing = false
+        seekTarget = nil
+        seekIssuedAt = nil
         if !keepStatus { status = .stopped }
         currentTime = 0
         duration = 0
@@ -440,10 +468,26 @@ final class AudioEngine: ObservableObject {
         guard let player else { return }
         let upper = duration > 0 ? duration : seconds
         let clamped = min(max(seconds, 0), upper)
+        seekTarget = clamped
+        seekIssuedAt = Date()
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
         updateNowPlaying()
+    }
+
+    /// 拖动进度条时的"预览定位"：只改显示时间，不动播放器。
+    /// 拖动过程中每秒 30 次真 seek 会让音频卡成幻灯片，所以真正跳转留到松手时；
+    /// 这里只是让 currentTime 跟住手指，界面任何回退路径都不会闪回真实播放点。
+    func previewSeek(to seconds: TimeInterval) {
+        let upper = duration > 0 ? duration : seconds
+        let clamped = min(max(seconds, 0), upper)
+        isPreviewing = true
+        currentTime = clamped
+    }
+
+    func endPreviewSeek() {
+        isPreviewing = false
     }
 
     func skip(seconds: TimeInterval) {
