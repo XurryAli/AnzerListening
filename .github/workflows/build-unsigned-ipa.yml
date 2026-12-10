@@ -224,8 +224,6 @@ jobs:
           echo "✓ App 图标已正确打进包内"
 
       - name: 打包成 IPA
-
-      - name: 打包成 IPA
         run: |
           set -e
           APP=$(find "$RUNNER_TEMP/AnzeListeningApp.xcarchive/Products/Applications" -name "AnzeListeningApp.app" -type d | head -n 1)
