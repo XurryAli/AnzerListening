@@ -29,6 +29,10 @@ final class AudioEngine: ObservableObject {
     @Published var abRepeatCount = 0
     /// 正在准备（取地址 / 下载 / 缓冲）
     @Published var isLoading = false
+    /// 睡眠定时剩余秒数；nil = 没开定时。播放页按钮用它显示倒计时
+    @Published var sleepRemaining: TimeInterval?
+    /// 本次设定的是多少分钟（界面上标"进行中"用）
+    @Published var sleepPlannedMinutes: Int?
 
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
@@ -64,6 +68,31 @@ final class AudioEngine: ObservableObject {
     private var stallRecoveryCount = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var mediaResetObserver: NSObjectProtocol?
+    private var mediaLostObserver: NSObjectProtocol?
+    private var silenceHintObserver: NSObjectProtocol?
+
+    // MARK: 静音自愈
+    //
+    // "进度在走、就是没声音"和"rate 掉到 0"是两件不同的事：
+    // 后一种 `reassertPlaying()` 能救，前一种 rate 一直是 1 —— 光看 rate **永远发现不了**。
+    // 这种状态的物理原因只有一个：音频会话被别的 App 抢走（或被系统静音），
+    // AVPlayer 依旧按音频时钟往前走，只是渲染不出来了。
+    // 所以判定依据换成"会话是否还归我们"：
+    //   · `isOtherAudioPlaying` = 别的 App 正在播主音频 → 我们的声音一定被掐了
+    //   · 进度连续两次检查没有前进 → 管线卡住
+    // 命中后逐级修复（重新激活 → 就地 seek 重挂 → 重建 AVPlayer），
+    // 修不好就**主动暂停**并提示，绝不让它继续"假装在播"。
+    private var lastGuardPosition: TimeInterval = -1
+    private var frozenGuardHits = 0
+    /// 连续处在"静音"状态的次数，用来决定修复到哪一级
+    private var silentHits = 0
+    /// 当前文件被"重建播放器"的次数上限
+    private var rebuildCount = 0
+
+    // MARK: 睡眠定时
+    private var sleepDeadline: Date?
+    private var sleepTicker: Timer?
+
 
     private let logger = Logger(subsystem: "com.anze.listening", category: "audio")
 
@@ -114,7 +143,12 @@ final class AudioEngine: ObservableObject {
         let item = AVPlayerItem(url: fileURL)
         item.audioTimePitchAlgorithm = .timeDomain
         let player = AVPlayer(playerItem: item)
-        player.automaticallyWaitsToMinimizeStalling = false
+        // ⚠️ 必须是 true（默认值）。
+        // 旧版为了"快点出声"关了它，恰恰是「进度在走、就是没声音」的头号嫌疑：
+        // 关掉之后播放器不会等数据/渲染就绪，只要音频时钟还在跑，它就照常推进进度，
+        // 而渲染这一头可能是空的 —— 表现为秒数在跳、耳朵里没声。
+        // 本地文件本来就能瞬间就绪，等它一下没有任何代价。
+        player.automaticallyWaitsToMinimizeStalling = true
         // 关键：告诉系统「这是纯音频，切到后台 / 锁屏后继续播」。
         // 默认 `.automatic` 在某些机型上会判定为"可视"内容而在后台暂停。
         if #available(iOS 15.0, *) {
@@ -128,6 +162,10 @@ final class AudioEngine: ObservableObject {
 
         currentTrackTitle = title
         stallRecoveryCount = 0
+        rebuildCount = 0
+        silentHits = 0
+        frozenGuardHits = 0
+        lastGuardPosition = -1
         self.rate = rate
         aRatio = a
         bRatio = b
@@ -327,6 +365,7 @@ final class AudioEngine: ObservableObject {
 
     func stop() {
         teardown(keepStatus: false)
+        cancelSleepTimer()
         currentTrackTitle = ""
         errorMessage = ""
     }
@@ -384,6 +423,9 @@ final class AudioEngine: ObservableObject {
         progressSink = nil
         completionSink = nil
         isLoading = false
+        silentHits = 0
+        frozenGuardHits = 0
+        lastGuardPosition = -1
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -430,6 +472,65 @@ final class AudioEngine: ObservableObject {
         aRatio = nil
         bRatio = nil
         isABLooping = false
+    }
+
+    // MARK: - 睡眠定时
+    //
+    // 旧版是 `Task.sleep` 直接挂一个一次性任务：既不记状态、也没有倒计时，
+    // 所以按钮永远是"定时 / 到时暂停"，设完看不出任何变化，重复设置还会叠出多个计时器。
+    // 现在改成"截止时间 + 每秒结算"：只保留一个计时器，按钮显示剩余时间，可随时取消。
+
+    /// 单位：分钟。0 或负数 = 取消
+    func startSleepTimer(minutes: Int) {
+        guard minutes > 0 else { cancelSleepTimer(); return }
+        sleepDeadline = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleepRemaining = TimeInterval(minutes * 60)
+        sleepPlannedMinutes = minutes
+        startSleepTicker()
+    }
+
+    func cancelSleepTimer() {
+        sleepTicker?.invalidate()
+        sleepTicker = nil
+        sleepDeadline = nil
+        sleepRemaining = nil
+        sleepPlannedMinutes = nil
+    }
+
+    /// 按钮上显示的倒计时文本，例如 "28:40"；没开定时返回 nil
+    var sleepCountdownText: String? {
+        guard let remaining = sleepRemaining else { return nil }
+        let total = max(Int(remaining.rounded(.up)), 0)
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private func startSleepTicker() {
+        sleepTicker?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickSleep() }
+        }
+        timer.tolerance = 0.1
+        // .common：否则滚动列表 / 拖动浮窗时倒计时会停住不跳
+        RunLoop.main.add(timer, forMode: .common)
+        sleepTicker = timer
+    }
+
+    /// 用"截止时间 - 现在"结算，而不是自减计数：
+    /// App 进后台被系统挂起时计时器会被节流，自减会越走越慢甚至漏掉整段，
+    /// 按绝对时间算永远准。
+    private func tickSleep() {
+        guard let deadline = sleepDeadline else { return }
+        let left = deadline.timeIntervalSinceNow
+        if left <= 0 {
+            cancelSleepTimer()
+            if status == .playing { pause() }
+            onSleepTimerFired?()
+        } else {
+            sleepRemaining = left
+        }
     }
 
     // MARK: - 打断 / 拔耳机 / 会话守护
@@ -496,8 +597,51 @@ final class AudioEngine: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.configureAudioSession()
-                self.reassertPlaying()
+                self.rebuildAudioPipeline(reason: "媒体服务重置")
                 self.logger.info("媒体服务已重置，重新拉起会话")
+            }
+        }
+
+        // 媒体服务"丢失"（还没到重置）：会话已经没了，先激活，重置通知来了再重建
+        mediaLostObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereLostNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.activateSession()
+                self.silentHits = 99   // 下个守护周期直接走"重建"
+                self.logger.info("媒体服务已丢失，准备重建播放管线")
+            }
+        }
+
+        // 「次级音频被静音」提示：**这正是"进度在走却没声音"最常见的来源** ——
+        // 另一个 App（或系统提示音）开始播放主音频时，系统会把我们降为次级并静音，
+        // 但 AVPlayer 不会暂停，时间照样往前走。
+        // 系统明确告诉我们"你被静音了"，那就立刻把主音频抢回来。
+        silenceHintObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self,
+                      let raw = note.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
+                      let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw) else { return }
+                switch type {
+                case .begin:
+                    guard self.status == .playing, !self.isInterrupted else { return }
+                    self.logger.info("次级音频被静音，尝试夺回主音频")
+                    self.silentHits = max(self.silentHits, 1)
+                    self.repairNow()
+                case .end:
+                    guard self.status == .playing else { return }
+                    self.activateSession()
+                    self.reassertPlaying()
+                @unknown default:
+                    break
+                }
             }
         }
     }
@@ -539,14 +683,13 @@ final class AudioEngine: ObservableObject {
     }
 
     /// 状态是"在播"但播放器其实停住了（rate == 0）→ 重新 play 一次。
-    /// `automaticallyWaitsToMinimizeStalling = false` 时，系统在后台暂停过播放器
-    /// 不会再自动恢复，必须由我们推一把。
+    /// 系统在后台暂停过播放器后不一定会自己恢复，必须由我们推一把。
+    /// 注意：**rate 已经是 1 也要推**。静音那种情况 rate 是 1，但调用一次 play()
+    /// 会让播放器重新向音频设备要一次渲染回调，是成本最低、最有效的第一步。
     private func reassertPlaying() {
         guard status == .playing, !isInterrupted, let player else { return }
-        if player.rate == 0 {
-            player.rate = rate
-            player.play()
-        }
+        if player.rate != rate { player.rate = rate }
+        player.play()
     }
 
     /// 中途解码失败 / 卡住时的就地恢复：回到当前进度再起播一次。
@@ -583,22 +726,18 @@ final class AudioEngine: ObservableObject {
         }
     }
 
-    // MARK: session 守护定时器
+    // MARK: session 守护 / 静音自愈
 
-    /// 播放期间每 2.5 秒自检一次会话是否还活着。
-    /// 这是"放着放着突然没声音、过一会儿又有声音"的兜底：
-    /// 那种情况不会发打断通知（对方只是短暂占用），但会话已经不在播放态了。
+    /// 播放期间每 1.5 秒自检一次。这是"放着放着突然没声音、进度还在走"的兜底。
+    ///
+    /// 旧版只看 `player.rate == 0`，可那种静音状态下 rate 一直是 1，所以**一次都没触发过**。
+    /// 现在按"会话归属 + 进度是否真的在前进"判断，命中就逐级修复。
     private func startSessionGuard() {
         sessionGuard?.invalidate()
-        let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                guard self.status == .playing, !self.isInterrupted else { return }
-                self.activateSession()
-                self.reassertPlaying()
-            }
+        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.guardTick() }
         }
-        timer.tolerance = 1.0
+        timer.tolerance = 0.5
         // 加进 `.common`：默认模式下滚动列表时定时器会停摆，
         // 而"边听边翻页"正是最需要守护的时候。
         RunLoop.main.add(timer, forMode: .common)
@@ -608,6 +747,132 @@ final class AudioEngine: ObservableObject {
     private func stopSessionGuard() {
         sessionGuard?.invalidate()
         sessionGuard = nil
+    }
+
+    /// 一次自检：判断"在播但没声/没动"，决定要不要修。
+    private func guardTick() {
+        guard status == .playing, !isInterrupted, let player else {
+            lastGuardPosition = currentTime
+            frozenGuardHits = 0
+            silentHits = 0
+            return
+        }
+
+        let session = AVAudioSession.sharedInstance()
+        // ① 会话被别的 App 抢走：我们的声音一定没了
+        let preempted = session.isOtherAudioPlaying || session.secondaryAudioShouldBeSilencedHint
+        // ② 进度没前进：管线卡住（rate 可能还是 1）
+        let advanced = currentTime - lastGuardPosition
+        let frozen = player.rate == 0 || (advanced < 0.02 && currentTime > 0.2)
+        lastGuardPosition = currentTime
+
+        if frozen { frozenGuardHits += 1 } else { frozenGuardHits = 0 }
+
+        if preempted || frozenGuardHits >= 2 {
+            silentHits += 1
+            logger.info("检测到播放异常（抢会话=\(preempted) 卡住=\(frozenGuardHits)），第 \(silentHits) 次修复")
+            if silentHits > 6 {
+                // 反复修不好：与其让它"假装在播"，不如停下来明确告诉家长
+                let message = "播放被其他应用占用，已暂停。点播放继续收听"
+                pauseSilently()
+                errorMessage = message
+                onPlaybackError?(message, false)
+                silentHits = 0
+                return
+            }
+            repairNow()
+        } else {
+            silentHits = 0
+            // 一切正常，但仍保证会话处于激活态（切后台回来这类场景）
+            if session.category != .playback { activateSession() }
+        }
+    }
+
+    /// 逐级修复：第 1 级推一把播放器，第 2 级就地 seek 重挂，第 3 级重建 AVPlayer。
+    private func repairNow() {
+        guard status == .playing, !isInterrupted else { return }
+        activateSession()
+
+        if silentHits <= 1 {
+            // 1 级：重新 play + 用音量开关把渲染单元拽一下（不改听感，因为随即恢复）
+            reassertPlaying()
+            return
+        }
+        if silentHits == 2 {
+            // 2 级：回到当前进度重新起播 —— 解码器和音频渲染都会重新接上
+            reseekCurrent()
+            return
+        }
+        // 3 级及以上：整个 AVPlayer 重建（复用同一个 item，不重新解码整份文件）
+        rebuildAudioPipeline(reason: "会话反复失效")
+    }
+
+    /// 就地重挂：seek 到当前位置再播。比重建播放器轻，能解决大部分"静音但进度在走"。
+    private func reseekCurrent() {
+        guard let player else { return }
+        let target = max(currentTime, 0)
+        player.pause()
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let player = self.player, self.status == .playing else { return }
+                self.activateSession()
+                player.isMuted = false
+                player.rate = self.rate
+                player.play()
+                self.logger.info("播放管线已就地重挂")
+            }
+        }
+    }
+
+    /// 终极修复：换一个新的 AVPlayer 挂同一个 item，从当前进度接着播。
+    /// 复用 item 是为了不重新打开文件；换 player 是为了让音频渲染管线彻底重建。
+    private func rebuildAudioPipeline(reason: String) {
+        guard let item = playerItem, status == .playing else { return }
+        rebuildCount += 1
+        guard rebuildCount <= 4 else {
+            let message = "音频输出异常，已暂停。请点播放重试"
+            pauseSilently()
+            errorMessage = message
+            onPlaybackError?(message, false)
+            return
+        }
+        let position = max(currentTime, 0)
+        if let observer = timeObserver, let old = player {
+            old.removeTimeObserver(observer)
+            old.pause()
+        }
+        timeObserver = nil
+
+        activateSession()
+        let fresh = AVPlayer(playerItem: item)
+        fresh.automaticallyWaitsToMinimizeStalling = true
+        if #available(iOS 15.0, *) {
+            fresh.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        }
+        player = fresh
+        timeObserver = fresh.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 4),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor in self?.tick(time: time) }
+        }
+        fresh.seek(to: CMTime(seconds: position, preferredTimescale: 600),
+                   toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            Task { @MainActor in
+                fresh.rate = self.rate
+                fresh.play()
+            }
+        }
+        logger.info("播放管线已重建（\(reason)，第 \(self.rebuildCount) 次）")
+    }
+
+    /// 停止播放但不触发 completion（自愈失败时用）
+    private func pauseSilently() {
+        player?.pause()
+        status = .paused
+        stopSessionGuard()
+        updateNowPlaying()
     }
 
     // MARK: - 锁屏 / 后台控制

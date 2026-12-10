@@ -302,10 +302,16 @@ struct PlayerView: View {
             }
             .buttonStyle(.plain)
 
+            // 定时：设好之后按钮直接变倒计时（旧版设完按钮毫无变化，家长以为没点上）
             Button { showSleepTimer = true } label: {
-                toolCell(symbol: "moon", title: "定时", caption: "到时暂停", active: false)
+                if let countdown = audio.sleepCountdownText {
+                    toolCell(symbol: "moon.zzz.fill", title: countdown, caption: "定时中", active: true)
+                } else {
+                    toolCell(symbol: "moon", title: "定时", caption: "到时暂停", active: false)
+                }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(audio.sleepCountdownText.map { "睡眠定时剩余 \($0)" } ?? "设置睡眠定时")
         }
     }
 
@@ -571,10 +577,17 @@ struct PlayerView: View {
     private var sleepTimerSheet: some View {
         VStack(spacing: 14) {
             FitText(text: "睡眠定时", font: .system(size: 18, weight: .bold))
-            FitText(text: "到时间后自动暂停", font: .system(size: 12), color: Palette.textSub)
+            if let countdown = audio.sleepCountdownText {
+                FitText(text: "剩余 \(countdown)，到时间自动暂停", font: .system(size: 12),
+                        color: Palette.primary, lines: 1)
+            } else {
+                FitText(text: "到时间后自动暂停", font: .system(size: 12), color: Palette.textSub)
+            }
+
             ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                let active = audio.sleepPlannedMinutes == minutes
                 Button {
-                    scheduleSleep(minutes: minutes)
+                    audio.startSleepTimer(minutes: minutes)
                     showSleepTimer = false
                     app.toast("已设置 \(minutes) 分钟后暂停")
                 } label: {
@@ -582,25 +595,38 @@ struct PlayerView: View {
                         Image(systemName: "moon").foregroundStyle(Palette.primary)
                         FitText(text: "\(minutes) 分钟", font: .system(size: 14, weight: .medium))
                         Spacer()
+                        if active {
+                            FitText(text: "进行中", font: .system(size: 11, weight: .bold),
+                                    color: Palette.primary, lines: 1)
+                        }
                     }
                     .padding(12)
-                    .background(Palette.surface)
+                    .background(active ? Palette.primaryLight : Palette.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
+
+            if audio.sleepRemaining != nil {
+                Button {
+                    audio.cancelSleepTimer()
+                    showSleepTimer = false
+                    app.toast("已取消睡眠定时")
+                } label: {
+                    FitText(text: "取消定时", font: .system(size: 14, weight: .bold),
+                            color: Color.red, lines: 1, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Palette.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
             Spacer()
         }
         .padding(20)
         .background(Palette.appBg)
         .presentationDetents([.medium])
-    }
-
-    private func scheduleSleep(minutes: Int) {
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(minutes * 60) * 1_000_000_000)
-            audio.onSleepTimerFired?()
-        }
     }
 }
 

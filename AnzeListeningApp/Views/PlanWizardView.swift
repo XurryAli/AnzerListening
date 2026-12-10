@@ -25,6 +25,10 @@ struct PlanWizardView: View {
     @State private var dayAssignments: [Int: [UUID]] = [:]
     @State private var selectedDay = 1
     @State private var showTrackPicker = false
+    @State private var showDayPicker = false
+    /// 用户是否在第三步手工改过分配。
+    /// 改过之后就不能再"按天数自动重排"，否则他刚加进第 5 天的那首会被下一次重排冲掉。
+    @State private var customized = false
     @State private var saved = false
     @State private var loaded = false
 
@@ -57,14 +61,15 @@ struct PlanWizardView: View {
             .navigationTitle(isEditing ? "编辑计划" : "创建计划")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showTrackPicker) { trackPickerSheet }
+            .sheet(isPresented: $showDayPicker) { dayTrackPickerSheet }
             .onAppear {
                 if !loaded { loaded = true; loadExisting() }
             }
             .onChange(of: totalDays) { _, _ in
-                if mode == .manual { dayAssignments = distributed() }
+                if mode == .manual && !customized { dayAssignments = distributed() }
             }
             .onChange(of: chosen) { _, _ in
-                if mode == .manual { dayAssignments = distributed() }
+                if mode == .manual && !customized { dayAssignments = distributed() }
             }
             .alert("已完成", isPresented: $saved) {
                 Button("好") { dismiss() }
@@ -358,7 +363,7 @@ struct PlanWizardView: View {
                                     color: Palette.primary, lines: 1, monospaced: true)
                         }
                     }
-                    FitText(text: "按顺序自动均分到每天，可以点某一天调整当天的音频。",
+                    FitText(text: "先把音频按顺序均分到每天，再点某一天单独添加或移除。",
                             font: .system(size: 12), color: Palette.textSub, lines: 2)
                 }
             }
@@ -386,24 +391,169 @@ struct PlanWizardView: View {
                         }
                     }
                     Divider().background(Palette.line)
-                    FitText(text: "第 \(selectedDay) 天 · \(dayAssignments[selectedDay]?.count ?? 0) 首",
-                            font: .system(size: 12, weight: .semibold), color: Palette.textSub, lines: 1)
-                    ForEach(dayAssignments[selectedDay] ?? [], id: \.self) { tid in
-                        HStack(spacing: 8) {
-                            FitText(text: trackTitle(tid), font: .system(size: 12, weight: .semibold), lines: 1)
-                            Spacer(minLength: 4)
-                            Button {
-                                dayAssignments[selectedDay]?.removeAll { $0 == tid }
-                            } label: {
-                                Image(systemName: "minus.circle.fill").font(.system(size: 16))
-                                    .foregroundStyle(Palette.primary)
+
+                    // 当天的小标题 + 「添加」入口
+                    // 旧版这里只有每行一个删除键，完全没有"往这天加一首"的地方 —— 这就是问题 5。
+                    HStack(spacing: 8) {
+                        FitText(text: "第 \(selectedDay) 天 · \(dayCount(selectedDay)) 首",
+                                font: .system(size: 12, weight: .semibold), color: Palette.textSub, lines: 1)
+                        Spacer(minLength: 4)
+                        Button { showDayPicker = true } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 11, weight: .bold))
+                                FitText(text: "添加", font: .system(size: 12, weight: .bold), lines: 1)
                             }
-                            .buttonStyle(.plain)
+                            .foregroundStyle(Palette.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Palette.primaryLight)
+                            .clipShape(Capsule())
                         }
-                        .padding(.vertical, 5)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("向第 \(selectedDay) 天添加音频")
+                    }
+
+                    if dayCount(selectedDay) == 0 {
+                        FitText(text: "这一天还没有音频，点右上「添加」",
+                                font: .system(size: 12), color: Palette.textSub, lines: 1)
+                            .frame(maxWidth: .infinity, minHeight: 60)
+                    } else {
+                        ForEach(dayAssignments[selectedDay] ?? [], id: \.self) { tid in
+                            HStack(spacing: 8) {
+                                FitText(text: trackTitle(tid), font: .system(size: 12, weight: .semibold), lines: 1)
+                                Spacer(minLength: 4)
+                                Button {
+                                    removeFromDay(tid, day: selectedDay)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill").font(.system(size: 16))
+                                        .foregroundStyle(Palette.primary.opacity(0.85))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("从第 \(selectedDay) 天移除")
+                            }
+                            .padding(.vertical, 5)
+                        }
                     }
                 }
             }
+
+            // 还没排进任何一天的音频：直接点 + 就能加到当前选中日
+            if !unassigned.isEmpty {
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        FitText(text: "未编排 · \(unassigned.count) 首",
+                                font: .system(size: 13, weight: .bold), lines: 1)
+                        FitText(text: "点后面的 + 加到第 \(selectedDay) 天",
+                                font: .system(size: 11), color: Palette.textSub, lines: 1)
+                        ForEach(unassigned, id: \.self) { tid in
+                            HStack(spacing: 8) {
+                                FitText(text: trackTitle(tid), font: .system(size: 12, weight: .semibold), lines: 1)
+                                Spacer(minLength: 4)
+                                Button { addToDay(tid, day: selectedDay) } label: {
+                                    Image(systemName: "plus.circle.fill").font(.system(size: 17))
+                                        .foregroundStyle(Palette.primary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("把 \(trackTitle(tid)) 加到第 \(selectedDay) 天")
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 已排进某一天的音频 id
+    private var assignedIDs: Set<UUID> {
+        Set(dayAssignments.values.flatMap { $0 })
+    }
+
+    /// 选了但还没排进任何一天
+    private var unassigned: [UUID] {
+        let assigned = assignedIDs
+        return chosen.filter { !assigned.contains($0) }
+    }
+
+    private func dayCount(_ day: Int) -> Int { dayAssignments[day]?.count ?? 0 }
+
+    private func addToDay(_ id: UUID, day: Int) {
+        var list = dayAssignments[day] ?? []
+        guard !list.contains(id) else { return }
+        list.append(id)
+        dayAssignments[day] = list
+        customized = true
+        if !chosen.contains(id) {
+            chosen.append(id)   // 允许把"第二步没选"的音频直接塞进某天
+        }
+    }
+
+    /// 只是从这一天移除，音频回到「未编排」池子，不会从计划里消失
+    private func removeFromDay(_ id: UUID, day: Int) {
+        dayAssignments[day]?.removeAll { $0 == id }
+        customized = true
+    }
+
+    // MARK: 某天加音频的选择器
+
+    private var dayTrackPickerSheet: some View {
+        NavigationStack {
+            List {
+                if downloadedTracks.isEmpty {
+                    FitText(text: "还没有已下载的音频，先去资源页下载吧",
+                            font: .system(size: 13), color: Palette.textSub, lines: 2)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                } else {
+                    Section {
+                        ForEach(downloadedTracks) { track in
+                            let on = (dayAssignments[selectedDay] ?? []).contains(track.id)
+                            Button { toggleInDay(track.id) } label: {
+                                HStack(spacing: 12) {
+                                    IconSlot(symbol: "waveform",
+                                             foreground: on ? .white : Palette.sky,
+                                             background: on ? Palette.primary : Palette.skyLight,
+                                             size: 16, slot: 38)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        FitText(text: track.title, font: .system(size: 14, weight: .semibold), lines: 1)
+                                        FitText(text: track.album ?? "音频", font: .system(size: 11),
+                                                color: Palette.textSub, lines: 1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(on ? Palette.primary : Palette.line)
+                                }
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(on ? Palette.primaryLight.opacity(0.45) : Color.clear)
+                        }
+                    } header: {
+                        FitText(text: "勾选要放进第 \(selectedDay) 天的音频",
+                                font: .system(size: 12), color: Palette.textSub, lines: 1)
+                    }
+                }
+            }
+            .navigationTitle("第 \(selectedDay) 天")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成（\(dayCount(selectedDay))）") { showDayPicker = false }
+                        .fontWeight(.bold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func toggleInDay(_ id: UUID) {
+        let exists = (dayAssignments[selectedDay] ?? []).contains(id)
+        if exists {
+            removeFromDay(id, day: selectedDay)
+        } else {
+            addToDay(id, day: selectedDay)
         }
     }
 
@@ -526,6 +676,11 @@ struct PlanWizardView: View {
 
     private func removeChosen(_ id: UUID) {
         chosen.removeAll { $0 == id }
+        // 第二步删掉的音频，也要从第三步的逐天安排里摘掉，
+        // 否则它会"藏在"dayAssignments 里，保存后突然又回到计划中。
+        for day in Array(dayAssignments.keys) {
+            dayAssignments[day]?.removeAll { $0 == id }
+        }
         if mode == .manual { ensureAllAssignments() }
     }
 
@@ -543,10 +698,10 @@ struct PlanWizardView: View {
             .clipShape(Capsule())
     }
 
-    /// 手动模式：重置为按顺序均分
+    /// 手动模式：把选中的音频按顺序均分到每天（只在没有手工改过时执行）
     private func ensureAllAssignments() {
         guard mode == .manual, !chosen.isEmpty else { return }
-        dayAssignments = distributed()
+        if !customized { dayAssignments = distributed() }
         if selectedDay > totalDays { selectedDay = 1 }
     }
 
@@ -567,9 +722,9 @@ struct PlanWizardView: View {
     }
 
     private func ensureAssignment(for day: Int) {
-        if dayAssignments[day] == nil {
-            dayAssignments = distributed()
-        }
+        // 不能在这里调 distributed()：那会把用户手工排好的其他天全部重排。
+        // 新出现的天默认空着，从「未编排 / 添加」补即可。
+        if dayAssignments[day] == nil { dayAssignments[day] = [] }
     }
 
     private func loadExisting() {
@@ -590,6 +745,8 @@ struct PlanWizardView: View {
                 map[day.dayIndex] = day.trackIDs
             }
             dayAssignments = map.isEmpty ? distributed() : map
+            // 已有逐天安排 = 用户排过的，后续不允许被自动重排冲掉
+            customized = !map.isEmpty
         }
         step = 1
     }

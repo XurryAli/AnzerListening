@@ -7,6 +7,11 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// 浮窗是否展开成小卡片
     @State private var miniExpanded = false
+    /// 浮窗停稳后的位置。**由 ContentView 持有**，三个 Tab 共用同一个值 ——
+    /// 否则每个 Tab 各存一份，切一次 Tab 浮窗就跳回右下角。
+    @State private var floatPosition: CGSize = .zero
+    /// 每个 Tab 内容的实际可用区域（用来把浮窗和卡片夹在屏内）
+    @State private var contentSize: CGSize = .zero
 
     /// 迷你播放浮窗：只要选过音频就一直在
     private var showMiniPlayer: Bool { app.currentTrackID != nil }
@@ -27,7 +32,6 @@ struct ContentView: View {
                 .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
         }
         .tint(Palette.primary)
-        .animation(.easeInOut(duration: 0.22), value: showMiniPlayer)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 app.refreshTodayTasks()
@@ -64,14 +68,26 @@ struct ContentView: View {
     ///
     /// 为什么不再用横条：横条会横向占满底部，把页面最下面一排按钮整条盖住
     /// （设置页的「可用倍速」就是这样被挡的）。
-    /// 收起时只是一个 52pt 的圆钮，落在右下角，页面按钮基本不受影响；
+    /// 收起时只是一个 56pt 的圆钮，落在右下角，页面按钮基本不受影响；
     /// 需要控制时点一下展开成小卡片，用完再点收起。
     @ViewBuilder
     private func tabRoot<V: View>(_ content: V) -> some View {
         content
+            // 先量出这块内容真正能用的宽高，浮窗按它夹边界：
+            // 宽度用 UIScreen 是错的（Tab 内容比屏幕窄时会把卡片算到屏幕外）
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { contentSize = proxy.size }
+                        .onChange(of: proxy.size) { _, size in contentSize = size }
+                }
+            )
             .overlay(alignment: .bottomTrailing) {
                 if showMiniPlayer {
-                    FloatingPlayer(audio: app.audio, expanded: $miniExpanded)
+                    FloatingPlayer(audio: app.audio,
+                                   expanded: $miniExpanded,
+                                   position: $floatPosition,
+                                   container: contentSize)
                         .environmentObject(app)
                         .padding(.trailing, 16)
                         .padding(.bottom, 12)
@@ -88,22 +104,36 @@ struct ContentView: View {
 // MARK: - 圆形播放浮窗
 //
 // 两种形态：
-// 1. 收起 —— 右下角一个 52pt 圆钮，显示播放/暂停，下载中显示进度环。
+// 1. 收起 —— 右下角一个 56pt 圆钮，显示播放/暂停，下载中显示进度环。
 // 2. 展开 —— 点圆钮后弹出的小卡片：歌名、进度、上一首/播放/下一首、收起。
 // 点卡片标题区进全屏播放页。两种形态都不横向占满，不遮挡页面按钮。
+//
+// 拖动手感的三条硬规则（上一版仍然卡顿闪烁，就是没守住这三条）：
+// ① 移动的视图上**不能有任何高斯模糊**（阴影、毛玻璃、内置光效都算）；
+// ② 拖动期间屏上**不能有持续运行的隐式动画**（symbolEffect / TimelineView）；
+// ③ 位移只能来自一个变量，抬手时不能"一个归零 + 一个赋值"再交给动画插值。
 
 struct FloatingPlayer: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var audio: AudioEngine
     @Binding var expanded: Bool
+    /// 停稳位置（相对右下角锚点，向左上为负）。放在父视图里，三个 Tab 共用。
+    @Binding var position: CGSize
+    /// 宿主内容区尺寸
+    var container: CGSize
 
-    /// 停稳后的位置（相对右下角锚点的偏移，往左上是负值）
-    @State private var settled: CGSize = .zero
-    /// 手指拖动过程中的实时偏移。
+    /// 手指拖动过程中的实时偏移
     @State private var dragging: CGSize = .zero
     /// 这一次触摸到底算"拖"还是算"点"
     @State private var isDragging = false
     @GestureState private var pressed = false
+
+    private let knobSide: CGFloat = 56
+    private let cardWidth: CGFloat = 248
+    /// 卡片实际高度约 142；夹边界时用略大的值，宁可留 8pt 余量
+    private let cardHeight: CGFloat = 152
+    private let hInset: CGFloat = 16
+    private let vInset: CGFloat = 12
 
     private var title: String {
         let value = audio.currentTrackTitle
@@ -115,19 +145,32 @@ struct FloatingPlayer: View {
         guard audio.duration > 0 else { return 0 }
         return CGFloat(min(max(audio.currentTime / audio.duration, 0), 1))
     }
+    /// 当前形态的尺寸 —— 夹边界必须按**当前**尺寸算，否则展开后卡片会溢出屏幕
+    private var currentSize: CGSize {
+        expanded ? CGSize(width: cardWidth, height: cardHeight)
+                 : CGSize(width: knobSide, height: knobSide)
+    }
 
     var body: some View {
         Group {
             if expanded { card } else { knob }
         }
-        .offset(x: settled.width + dragging.width, y: settled.height + dragging.height)
+        .offset(x: position.width + dragging.width, y: position.height + dragging.height)
         // ⚠️ 只有"形态切换"走动画。
-        // 上一版给 `settled` 也挂了 spring，于是抬手时 `settled` 从旧值弹簧到新值，
+        // 上一版给 `position` 也挂了 spring，于是抬手时 `position` 从旧值弹簧到新值，
         // 而 `dragging` 同一帧直接清零 —— 位移来源一减一加、又带插值，
         // 画面就"往回弹一下再冲过去"，看起来正是闪烁。
         // 现在拖动全程**不加任何动画**，抬手时把两个值在同一事务里一次写完，
         // 位移量前后完全相等，不会有一帧是错的。
-        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: expanded)
+        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: expanded)
+        .onChange(of: expanded) { _, _ in
+            // 收起态是 56pt 圆钮，展开态是 248pt 卡片：
+            // 圆钮贴着左边缘时，卡片会有一大半被切到屏幕外 —— 必须按新尺寸重新夹一次。
+            // 容器还没量出来（== .zero）时不夹，否则会把位置错误地推回原点。
+            dragging = .zero
+            guard container.width > 1 else { return }
+            position = clamped(position)
+        }
     }
 
     // MARK: 手势
@@ -140,15 +183,20 @@ struct FloatingPlayer: View {
             .updating($pressed) { _, state, _ in state = true }
             .onChanged { value in
                 let moved = hypot(value.translation.width, value.translation.height)
-                if moved > 6 { isDragging = true }
-                // 只是赋值，不带动画；SwiftUI 每帧按手指位置重绘，跟手不抖
-                if isDragging { dragging = value.translation }
+                if !isDragging && moved > 6 { isDragging = true }
+                guard isDragging else { return }
+                // 只是赋值，不带动画；SwiftUI 每帧按手指位置重绘，跟手不抖。
+                // 但仍然套一个"禁用动画"的事务：外层任何一处 `.animation` 都可能
+                // 顺着环境传进来，那种隐式插值正是"拖起来一顿一顿"的来源。
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { dragging = value.translation }
             }
             .onEnded { value in
                 let moved = hypot(value.translation.width, value.translation.height)
                 if !isDragging || moved <= 6 {
                     dragging = .zero
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
                         expanded = true
                     }
                 } else {
@@ -158,44 +206,60 @@ struct FloatingPlayer: View {
             }
     }
 
-    /// 展开态只有"进度条 + 标题区"能拖，避免拖到按钮上误触
+    /// 展开态只有"进度条"能拖，避免拖到按钮上误触
     private var cardDragGesture: some Gesture {
         DragGesture(minimumDistance: 10)
-            .onChanged { value in dragging = value.translation }
+            .onChanged { value in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { dragging = value.translation }
+            }
             .onEnded { value in settle(to: value.translation) }
     }
 
-    /// 抬手落位：把 `dragging` 与 `settled` 在**同一个无动画事务**里合并，
+    /// 抬手落位：把 `dragging` 与 `position` 在**同一个无动画事务**里合并，
     /// 这样渲染出来的 offset 在合并前后完全一致，不会闪一帧。
     private func settle(to translation: CGSize) {
-        let target = clamped(CGSize(width: settled.width + translation.width,
-                                    height: settled.height + translation.height))
+        let target = clamped(CGSize(width: position.width + translation.width,
+                                    height: position.height + translation.height))
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             dragging = .zero
-            settled = target
+            position = target
         }
     }
 
-    /// 限制在屏幕内，不会被拖出可视区域
+    /// 限制在可用区域内。锚点在右下角：向左、向上都是负值。
+    ///
+    /// 关键点：**用当前形态的尺寸算下限**。
+    /// 旧版固定用 56pt，于是「拖到左边 → 点开」时 248pt 的卡片有一大半在屏幕外。
     private func clamped(_ raw: CGSize) -> CGSize {
-        let screen = UIScreen.main.bounds
-        // 锚点在右下角：向左、向上都是负值
-        let minX = -(screen.width - 92)
-        let minY = -(screen.height * 0.62)
+        let size = currentSize
+        let width = max(container.width, size.width + hInset * 2)
+        let height = max(container.height, size.height + vInset * 2)
+        let minX = min(-(width - hInset - size.width), 0)
+        let minY = min(-(height - vInset - size.height), 0)
         return CGSize(width: min(max(raw.width, minX), 0),
                       height: min(max(raw.height, minY), 0))
     }
 
     // MARK: 收起：圆形按钮 + 声波图标
-    //
-    // 这里**不用 `.ultraThinMaterial`**：毛玻璃要对身后的内容实时做高斯模糊，
-    // 视图一移动，就是每帧重新采样整片区域，掉帧 + 闪烁全从这来。
-    // 换成不透明渐变底，移动时只是普通的图层位移，稳很多。
 
     private var knob: some View {
         ZStack {
+            // 「阴影」用一张径向渐变代替 `.shadow(radius:)`：
+            // SwiftUI 的阴影是每帧重新算的高斯模糊，视图一动就整片重新采样，
+            // 这是拖动掉帧最贵的一笔开销。渐变是死图，位移时只是图层平移。
+            Circle()
+                .fill(RadialGradient(colors: [Palette.shadow.opacity(0.20), Palette.shadow.opacity(0)],
+                                     center: .center,
+                                     startRadius: knobSide * 0.42,
+                                     endRadius: knobSide * 0.80))
+                .frame(width: knobSide + 40, height: knobSide + 40)
+                .offset(y: 3)
+                .allowsHitTesting(false)
+
             Circle()
                 .fill(LinearGradient(colors: [Palette.primary, Palette.primaryDark],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -216,18 +280,15 @@ struct FloatingPlayer: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
             } else {
+                // 不再挂 `symbolEffect(.variableColor)`：那是 Core Animation 持续重绘，
+                // 叠上位移就是"一边动一边跳"。静止图标 + 透明度区分播放/暂停，
+                // 拖动时几乎零额外开销。
                 Image(systemName: "waveform")
                     .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(.white)
-                    // 拖动时关掉这个持续动画：它本身每帧都在重绘，
-                    // 再叠一个位移就成了"一边动一边跳"。
-                    .symbolEffect(.variableColor.iterative.nonReversing,
-                                  isActive: isPlaying && !isDragging)
+                    .foregroundStyle(.white.opacity(isPlaying ? 1 : 0.75))
             }
         }
-        .frame(width: 56, height: 56)
-        .compositingGroup()
-        .shadow(color: Palette.shadow.opacity(0.16), radius: isDragging ? 4 : 10, x: 0, y: isDragging ? 2 : 4)
+        .frame(width: knobSide, height: knobSide)
         .scaleEffect(pressed && !isDragging ? 0.95 : 1)
         .contentShape(Circle())
         .gesture(knobGesture)
@@ -335,7 +396,7 @@ struct FloatingPlayer: View {
             }
         }
         .padding(12)
-        .frame(width: 248)
+        .frame(width: cardWidth)
         .cardSurface(radius: 20)
     }
 }

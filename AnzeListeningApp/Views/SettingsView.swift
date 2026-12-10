@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
@@ -10,6 +11,8 @@ struct SettingsView: View {
     @State private var gatePassed = false
     @State private var answer = ""
     @State private var gateError = false
+    /// 每次进入设置都重新抽一道题 —— 旧版是写死的 "7 + 8"，孩子看两次就记住答案了
+    @State private var gateQuestion = GateQuestion.make()
     @State private var showPlanEdit = false
     @State private var showDownloads = false
 
@@ -33,6 +36,10 @@ struct SettingsView: View {
     }
 
     // MARK: 家长门
+    //
+    // 难度按「成年人心算 5～15 秒、小学生算不出来」调：
+    // 两位数乘一位数 / 三位数进退位加减 / 两步混合运算，三选一随机。
+    // 旧版写死 "7 + 8"，一年级都会，等于没有门。
 
     private var gateView: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -49,15 +56,16 @@ struct SettingsView: View {
 
                 VStack(spacing: 6) {
                     FitText(text: "家长专属区域", font: .system(size: 22, weight: .heavy), lines: 1)
-                    FitText(text: "回答下面的算术题即可进入设置", font: .system(size: 13),
+                    FitText(text: "算对这道题才能进入设置", font: .system(size: 13),
                             color: Palette.textSub, lines: 1)
                 }
 
                 // 题目 + 输入框做成一张卡，比原来散在页面上清楚
                 VStack(spacing: 14) {
-                    FitText(text: "7 + 8 = ?", font: .system(size: 30, weight: .heavy), lines: 1)
+                    FitText(text: gateQuestion.text, font: .system(size: 26, weight: .heavy), lines: 2)
+                        .multilineTextAlignment(.center)
 
-                    TextField("答案", text: $answer)
+                    TextField("填入答案", text: $answer)
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.center)
                         .font(.system(size: 24, weight: .bold))
@@ -70,26 +78,25 @@ struct SettingsView: View {
                         )
 
                     if gateError {
-                        FitText(text: "答案不对，再算一次", font: .system(size: 12),
+                        FitText(text: "答案不对，已换一道新题", font: .system(size: 12),
                                 color: .red, lines: 1)
                     }
 
                     Button {
-                        if answer == (settings?.gateAnswer ?? "15") {
-                            gatePassed = true
-                        } else {
-                            gateError = true
-                            answer = ""
-                        }
+                        submitGate()
                     } label: {
                         FitText(text: "确认", font: .system(size: 16, weight: .bold),
                                 color: .white, lines: 1, alignment: .center)
                             .frame(maxWidth: .infinity)
                             .frame(height: 50)
-                            .background(Palette.primary)
+                            .background(answer.isEmpty ? Palette.textSub : Palette.primary)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(answer.isEmpty)
+
+                    FitText(text: "此题为家长验证，孩子无法完成",
+                            font: .system(size: 11), color: Palette.textSub, lines: 1)
                 }
                 .padding(20)
                 .background(Palette.surface)
@@ -102,6 +109,22 @@ struct SettingsView: View {
             .frame(maxWidth: 460)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    private func submitGate() {
+        let typed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed == String(gateQuestion.answer) {
+            gatePassed = true
+            app.parentalGatePassed = true
+            answer = ""
+            gateError = false
+            return
+        }
+        gateError = true
+        answer = ""
+        // 答错就换题：防止孩子一遍遍试同一个题、或家长记下答案后孩子复用
+        gateQuestion = GateQuestion.make()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     // MARK: 设置面板
@@ -358,5 +381,46 @@ struct SettingsView: View {
         return bytes > 1024 * 1024
             ? String(format: "%.0f MB", Double(bytes) / 1024 / 1024)
             : "\(bytes / 1024) KB"
+    }
+}
+
+// MARK: - 家长门题目
+
+/// 家长验证题：随机生成、每次进入都不同。
+///
+/// 三种题型都刻意避开「一年级能算」的范围：
+/// 1. 两位数 × 一位数（含进位）—— 例如 37 × 8
+/// 2. 三位数进退位加减         —— 例如 462 + 379 / 803 - 268
+/// 3. 两步混合（先乘后加减）    —— 例如 24 × 6 - 37
+struct GateQuestion {
+    let text: String
+    let answer: Int
+
+    static func make() -> GateQuestion {
+        switch Int.random(in: 0..<3) {
+        case 0:
+            let a = Int.random(in: 13...49)
+            let b = Int.random(in: 4...9)
+            return GateQuestion(text: "\(a) × \(b) = ?", answer: a * b)
+        case 1:
+            if Bool.random() {
+                let a = Int.random(in: 236...899)
+                let b = Int.random(in: 137...699)
+                return GateQuestion(text: "\(a) + \(b) = ?", answer: a + b)
+            } else {
+                let a = Int.random(in: 512...987)
+                let b = Int.random(in: 137...499)
+                return GateQuestion(text: "\(a) − \(b) = ?", answer: a - b)
+            }
+        default:
+            let a = Int.random(in: 12...29)
+            let b = Int.random(in: 4...9)
+            let c = Int.random(in: 17...89)
+            if Bool.random() {
+                return GateQuestion(text: "\(a) × \(b) − \(c) = ?", answer: a * b - c)
+            } else {
+                return GateQuestion(text: "\(a) × \(b) + \(c) = ?", answer: a * b + c)
+            }
+        }
     }
 }
