@@ -52,7 +52,7 @@ struct PlaylistListView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
-            .padding(.bottom, 100)
+            .padding(.bottom, 32)
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }

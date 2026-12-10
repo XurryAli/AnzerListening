@@ -1,9 +1,19 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 @main
 struct AnzeListeningAppApp: App {
     @StateObject private var appState = AppState()
+
+    init() {
+        // 原生 Tab 栏的未选中态默认是系统的「次级灰」（看起来发虚）。
+        // 这里只改 **tint**，不碰背景/材质，液态玻璃外观原样保留；
+        // 万一某个系统版本忽略这个设置，也只是回到系统默认，没有副作用。
+        UITabBar.appearance().unselectedItemTintColor = UIColor { trait in
+            UIColor(hex: trait.userInterfaceStyle == .dark ? "B9C4D0" : "2C3E50")
+        }
+    }
 
     var sharedModelContainer: ModelContainer = {
         let schema = Schema([

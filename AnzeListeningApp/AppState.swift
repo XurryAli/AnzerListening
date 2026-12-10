@@ -98,19 +98,9 @@ final class AppState: ObservableObject {
 
     @Published var selectedTab: Tab = .home
 
-    // MARK: 底部悬浮层（播放条 + Tab 栏）的收起状态
-    //
-    // 页面往上滚动时，播放条和 Tab 栏合并成一行，给内容腾出将近 70pt；
-    // 滚回顶部自动恢复；也可以点收起态的那个圆钮手动展开。
-    /// 是否已合并成一行
-    @Published private(set) var dockCompact = false
-    /// 用户手动点开过 —— 在回到顶部之前不再自动收起，避免"点了立刻又缩回去"
-    private var dockPinnedOpen = false
-    /// 每个 Tab 首次上报时的位置（各页面顶部 padding 不同，用它当零点）
-    private var scrollBaselines: [Int: CGFloat] = [:]
-    /// 起收阈值（内容已上移多少）。两个值不同，是为了避免在临界点反复抖
-    private let dockCollapseOffset: CGFloat = 34
-    private let dockTopOffset: CGFloat = 12
+    // 底部 Tab 栏与播放条的收起/展开不再由 App 管：
+    // 现在是原生 TabView 的 `tabBarMinimizeBehavior` + `tabViewBottomAccessory`，
+    // 系统按页面滚动自己收放，任何页面（含二级页）都生效。
 
     @Published var showingPlayer = false
     @Published var currentTrackID: UUID?
@@ -148,45 +138,6 @@ final class AppState: ObservableObject {
     enum Tab: Int, Identifiable {
         case home, resource, settings
         var id: Int { rawValue }
-    }
-
-    // MARK: - 底部悬浮层收起 / 展开
-
-    /// 滚动位置上报（由各页面的 `ScrollOffsetProbe` 每帧送达）。
-    ///
-    /// - 只认当前选中 Tab 的上报：三个页面同时存在于视图树里（保留各自状态），
-    ///   非可见页面的旧偏移会把悬浮层误收起。
-    /// - 用首次上报值当零点，抵消各页面不同的顶部 padding。
-    func reportScroll(tab: Tab, minY: CGFloat) {
-        guard tab == selectedTab else { return }
-        if scrollBaselines[tab.rawValue] == nil {
-            scrollBaselines[tab.rawValue] = minY
-        }
-        // 内容向上滚 = minY 变小 = scrolled 变大
-        let scrolled = (scrollBaselines[tab.rawValue] ?? minY) - minY
-
-        guard currentTrackID != nil else {
-            if dockCompact { dockCompact = false }
-            return
-        }
-        if scrolled <= dockTopOffset {
-            dockPinnedOpen = false
-            if dockCompact { dockCompact = false }
-        } else if scrolled >= dockCollapseOffset, !dockCompact, !dockPinnedOpen {
-            dockCompact = true
-        }
-    }
-
-    /// 点收起态的那个圆钮：展开 Tab 栏与播放条
-    func expandDock() {
-        dockPinnedOpen = true
-        if dockCompact { dockCompact = false }
-    }
-
-    /// 换了音频 / 重新开始播放时回到展开态（不然会带着上一首的收起状态）
-    func resetDock() {
-        dockPinnedOpen = false
-        if dockCompact { dockCompact = false }
     }
 
     init() {

@@ -55,10 +55,7 @@ struct ResourceView: View {
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 20)
-                // 滚动位置探针：放在 background 里，不占布局
-                .background(ScrollOffsetProbe(tab: .resource))
             }
-            .coordinateSpace(.named(ScrollOffsetProbe.space))
             .refreshable { await load() }
             .appBackdrop()
             .navigationBarHidden(true)

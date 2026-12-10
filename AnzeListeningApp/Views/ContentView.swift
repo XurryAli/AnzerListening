@@ -1,142 +1,119 @@
 import SwiftUI
-import UIKit
 
-/// 根容器：三个 Tab 页面 + 底部悬浮层（播放条 / Tab 栏）。
+/// 根容器：**系统原生 `TabView`**。
 ///
-/// 为什么不用系统 `TabView`：
-/// 参考效果要求 Tab 栏在滚动时**收成一个圆钮**，系统 Tab 栏完全不可干预。
-/// 所以这里自己搭容器：三个页面同时挂在 ZStack 里（保留各自的滚动位置和导航栈，
-/// 和原生 TabView 的行为一致），底部由 `BottomDock` 统一绘制。
+/// 之前是自己画一个胶囊 Tab 栏（为了做折叠动效）——现在不需要了：
+/// iOS 26 的原生 Tab 栏本身就能收起（`tabBarMinimizeBehavior`），
+/// 播放条也有官方位置（`tabViewBottomAccessory`，就是 Apple「音乐」用的那个槽位）。
+/// 交给系统做的好处：
+/// · Tab 栏是真正的液态玻璃，深浅色、取样、圆角、收起后的那颗圆钮全是原生的；
+/// · 收起动作由系统统一驱动，**不区分页面** —— 首页、资源、我的，以及推入的
+///   设置 / 计划 / 统计页，只要往下滚都会收，不用每页各挂一个滚动探针；
+/// · 播放条和 Tab 栏在同一个玻璃层里，收起时一起缩，不会出现"一个收一个没收"。
 struct ContentView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.scenePhase) private var scenePhase
 
-    /// 用来算悬浮层宽度（iPad 上要限宽），不参与布局决策
-    @State private var containerWidth: CGFloat = 390
-    /// 已经打开过的 Tab。没点过的页面不创建 —— 启动时不该跑去请求网盘列表
-    @State private var visited: Set<Int> = [AppState.Tab.home.rawValue]
-    /// 键盘是否弹起
-    @State private var keyboardUp = false
-
-    private var showMini: Bool { app.currentTrackID != nil }
-    private var compact: Bool { showMini && app.dockCompact }
-
-    private var dockWidth: CGFloat {
-        let available = containerWidth - DockMetrics.sideInset * 2
-        return min(max(available, 200), DockMetrics.maxWidth)
-    }
-    /// 内容需要预留的底部高度，必须与悬浮层实际高度一致。
-    /// 键盘弹起时键盘本身就挡住了底部，再留这 138pt 只会把内容往上顶 ——
-    /// 家长门那道题的「确认」按钮就是这样被挤出可视区的，所以这时按 0 算。
-    private var reserve: CGFloat {
-        keyboardUp ? 0 : DockMetrics.reserve(compact: compact, showMini: showMini)
-    }
-
     var body: some View {
-        ZStack {
-            tab(.home) { HomeView() }
-            tab(.resource) { ResourceView() }
-            tab(.settings) { ProfileView() }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 底色用 background 而不是 ZStack 的子视图：
-        // 子视图 ignoresSafeArea 会把整个 ZStack 撑到全屏，下面那个 overlay
-        // 就会贴到屏幕物理底边、压住 Home 指示条。
-        .background(Palette.appBg.ignoresSafeArea())
-        .background(widthReader)
-        // 悬浮层浮在内容之上：位置固定，不参与页面布局，切换 Tab 也不会动
-        .overlay(alignment: .bottom) {
-            BottomDock(audio: app.audio, width: dockWidth)
-                .padding(.bottom, DockMetrics.bottomInset)
-                // 键盘弹起时整条悬浮层淡出：
-                // 一是别挡输入框和确认按钮，二是和系统 Tab 栏被键盘顶走的观感一致。
-                // 用 opacity 而不是 if 移除，是为了键盘收回去时能原样淡回来，
-                // 不重建视图（重建会让播放条重新走一遍入场，看着像闪）。
-                .opacity(keyboardUp ? 0 : 1)
-                .allowsHitTesting(!keyboardUp)
-                .animation(.easeOut(duration: 0.18), value: keyboardUp)
-        }
-        .overlay(alignment: .bottom) { toast }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardUp = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardUp = false
-        }
-        .onChange(of: app.selectedTab) { _, tab in
-            visited.insert(tab.rawValue)
-            // 换了页面就回到展开态：新页面可能本来就停在顶部，
-            // 不重置会带着上一页的收起状态、又没有滚动事件来纠正它
-            app.resetDock()
-        }
-        .onChange(of: app.currentTrackID) { old, new in
-            // 只有"从没有到有"才算新开始播放；自动切下一首不该把收起状态重置
-            if old == nil, new != nil { app.resetDock() }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                app.refreshTodayTasks()
-                app.loadDailySeconds()
+        tabs
+            // 玻璃栏背后的底色：原生 Tab 栏是半透明的，底下不能是系统的白/黑
+            .background(Palette.appBg.ignoresSafeArea())
+            // 选中项用主题橙；未选中交给系统（原生 Tab 栏的次级色）
+            .tint(Palette.primary)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    app.refreshTodayTasks()
+                    app.loadDailySeconds()
+                }
             }
-        }
-        .fullScreenCover(isPresented: $app.showingPlayer) {
-            PlayerView(audio: app.audio).environmentObject(app)
-        }
+            .fullScreenCover(isPresented: $app.showingPlayer) {
+                PlayerView(audio: app.audio).environmentObject(app)
+            }
     }
 
-    // MARK: - 单个 Tab
+    // MARK: - Tab
 
     @ViewBuilder
-    private func tab<V: View>(_ tab: AppState.Tab, @ViewBuilder content: () -> V) -> some View {
-        let active = app.selectedTab == tab
-        ZStack {
-            if visited.contains(tab.rawValue) {
-                content()
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        // 只占位、不画东西：真正可见的悬浮层由上面那个 overlay 统一绘制，
-                        // 每个 Tab 各画一份会变成三个实例、动画还会互相打架
-                        Color.clear
-                            .frame(height: reserve)
-                            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: reserve)
-                    }
-            }
-        }
-        .opacity(active ? 1 : 0)
-        .allowsHitTesting(active)
-        .accessibilityHidden(!active)
-        .zIndex(active ? 1 : 0)
-    }
-
-    // MARK: - 宽度测量
-
-    private var widthReader: some View {
-        GeometryReader { geo in
-            Color.clear
-                .onAppear { containerWidth = geo.size.width }
-                .onChange(of: geo.size.width) { _, value in containerWidth = value }
+    private var tabs: some View {
+        if #available(iOS 26.0, *) {
+            baseTabs
+                // 播放条放进系统 Tab 栏上方的附属槽：
+                // 位置、玻璃、内边距、收起时的缩法全部由系统决定，
+                // 不再用 safeAreaInset 自己预留高度（那套预留正是家长门按钮被顶掉的原因）。
+                .tabViewBottomAccessory {
+                    PlayerAccessory(audio: app.audio)
+                        .environmentObject(app)
+                }
+                // 全局折叠：当前页面往下滚 → Tab 栏与播放条一起收成一行；滚回顶部自动展开。
+                // 二级页（设置 / 计划 / 统计 / 播放列表）走的是同一个 TabView，同样生效。
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            // iOS 26 以下没有附属槽，退回一条自绘播放条（贴在系统 Tab 栏上方）
+            baseTabs
         }
     }
 
-    // MARK: - Toast
+    private var baseTabs: some View {
+        TabView(selection: $app.selectedTab) {
+            HomeView()
+                .modifier(LegacyMiniPlayerInset())
+                .tabItem { Label(AppState.Tab.home.navTitle, systemImage: AppState.Tab.home.navSymbol) }
+                .tag(AppState.Tab.home)
+
+            ResourceView()
+                .modifier(LegacyMiniPlayerInset())
+                .tabItem { Label(AppState.Tab.resource.navTitle, systemImage: AppState.Tab.resource.navSymbol) }
+                .tag(AppState.Tab.resource)
+
+            ProfileView()
+                .modifier(LegacyMiniPlayerInset())
+                .tabItem { Label(AppState.Tab.settings.navTitle, systemImage: AppState.Tab.settings.navSymbol) }
+                .tag(AppState.Tab.settings)
+        }
+    }
+}
+
+// MARK: - Tab 标题与图标
+
+extension AppState.Tab {
+    var navTitle: String {
+        switch self {
+        case .home: return "首页"
+        case .resource: return "资源"
+        case .settings: return "我的"
+        }
+    }
+
+    /// 只给线性符号：系统 Tab 栏会自动把选中项画成实心
+    var navSymbol: String {
+        switch self {
+        case .home: return "house"
+        case .resource: return "folder"
+        case .settings: return "person.crop.circle"
+        }
+    }
+}
+
+// MARK: - iOS 26 以下的兜底播放条
+//
+// 系统附属槽是 iOS 26 才有的。老系统上把播放条贴在 Tab 栏上方，
+// 保证"能回到播放页"这件事不因系统版本消失。
+
+struct LegacyMiniPlayerInset: ViewModifier {
+    @EnvironmentObject private var app: AppState
 
     @ViewBuilder
-    private var toast: some View {
-        if let message = app.toastMessage {
-            Text(message)
-                .font(.system(size: 13, weight: .semibold))
-                // 深色模式下不能再用"深底白字"，否则变成白底白字
-                .foregroundStyle(Color(light: "FFFFFF", dark: "1B1F26"))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Color(light: "2C3E50", dark: "E8EDF3").opacity(0.94))
-                .clipShape(Capsule())
-                .padding(.horizontal, 32)
-                // 抬到悬浮层之上，避免被压住
-                .padding(.bottom, reserve + 10)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .allowsHitTesting(false)
-                .animation(.easeOut(duration: 0.2), value: app.toastMessage)
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                if app.currentTrackID != nil {
+                    MiniPlayerBar(audio: app.audio)
+                        .padding(.horizontal, DockMetrics.sideInset)
+                        .padding(.bottom, 6)
+                }
+            }
         }
     }
 }

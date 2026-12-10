@@ -137,11 +137,7 @@ struct SettingsView: View {
             .padding(.horizontal, 24)
             .frame(maxWidth: 460)
             .frame(maxWidth: .infinity)
-            // 滚动探针：设置页也是「上滚收起悬浮层」的一员。
-            // 漏了这一处，进设置后滚页面悬浮层纹丝不动（家长看到的那个问题）。
-            .background(ScrollOffsetProbe(tab: .settings))
         }
-        .coordinateSpace(.named(ScrollOffsetProbe.space))
         // 手指拖动即可收起键盘，不用去点空白处
         .scrollDismissesKeyboard(.interactively)
         .animation(.easeOut(duration: 0.2), value: keyboardUp)
@@ -228,10 +224,7 @@ struct SettingsView: View {
             .padding(20)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
-            // 同一个探针：设置面板上滚时，播放条 + Tab 栏一起收成一行
-            .background(ScrollOffsetProbe(tab: .settings))
         }
-        .coordinateSpace(.named(ScrollOffsetProbe.space))
         .scrollDismissesKeyboard(.interactively)
     }
 

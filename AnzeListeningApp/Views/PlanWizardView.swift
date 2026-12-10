@@ -53,7 +53,7 @@ struct PlanWizardView: View {
                         }
                     }
                     .padding(18)
-                    .padding(.bottom, 90)
+                    .padding(.bottom, 32)
                 }
                 bottomBar
             }
