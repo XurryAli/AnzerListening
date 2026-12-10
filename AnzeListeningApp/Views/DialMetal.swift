@@ -212,7 +212,7 @@ enum DialPipeline {
     static let device: MTLDevice? = MTLCreateSystemDefaultDevice()
 
     static let state: MTLRenderPipelineState? = {
-        guard let device else { return nil }
+        guard let device = DialPipeline.device else { return nil }
         // 运行时编译：工程里不需要额外的 .metal 文件与编译期构建步骤
         guard let library = try? device.makeLibrary(source: dialShaderSource, options: nil),
               let vertex = library.makeFunction(name: "dial_vertex"),
@@ -287,7 +287,6 @@ final class DialMetalView: UIView {
         ml_setup(device)
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
 
     private func ml_setup(_ device: MTLDevice?) {

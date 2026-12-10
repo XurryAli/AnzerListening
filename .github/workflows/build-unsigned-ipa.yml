@@ -152,7 +152,7 @@ jobs:
 
       - name: 编译（关闭签名）
         run: |
-          set -e
+          set -o pipefail
           PROJ="${{ steps.loc.outputs.proj }}"
           xcodebuild archive \
             -project "$PROJ" \
@@ -164,7 +164,29 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             IPHONEOS_DEPLOYMENT_TARGET=17.0 \
-            ONLY_ACTIVE_ARCH=NO
+            ONLY_ACTIVE_ARCH=NO 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      # 编译失败时把关键错误行变成注解：运行页上直接能读到，
+      # 不用去下载日志（CI 日志接口需要鉴权）。
+      - name: 提取编译错误
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/build.log"
+          [ -f "$LOG" ] || exit 0
+          echo "=== 错误摘要 ==="
+          grep -E "error:|fatal error:|Undefined symbol" "$LOG" | sort -u | head -n 12 | while IFS= read -r line; do
+            echo "::error title=编译错误::${line//::/ }"
+          done
+          echo "=== 该文件的上下文 ==="
+          grep -n -B 2 -A 2 "error:" "$LOG" | head -n 60
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 3
 
       - name: 校验后台播放声明（Info.plist）
         run: |
