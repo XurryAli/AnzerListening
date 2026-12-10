@@ -1,4 +1,5 @@
 import SwiftUI
+import QuartzCore
 
 // MARK: - 播放页背景
 //
@@ -8,10 +9,9 @@ import SwiftUI
 // 刻意不用 `.blur()`：大半径高斯模糊每帧都要重采样，而播放页每帧都在动。
 // 径向渐变本身就是柔和过渡，效果接近、开销几乎为零。
 //
-// 上一版这里还压了一层全屏 `.ultraThinMaterial`。已经拿掉：
-// 那不是"静态的一层灰"，而是一个**每帧都要重新取样它下面所有内容**的实时模糊，
-// 叠在一个 60fps 的动效底下，等于给每一帧加了一次全屏模糊 —— 播放页发卡
-// 一多半是它造成的。视觉上它只有 0.10 的不透明度，去掉基本看不出来。
+// 另外这里曾经压过一层全屏 `.ultraThinMaterial`，已经拿掉：
+// 那不是"静态的一层灰"，而是一个**每帧重新取样下方所有内容**的实时模糊，
+// 叠在一个高帧率动效底下，等于给每一帧再加一次全屏模糊。
 
 struct PlayerBackdrop: View {
     var body: some View {
@@ -31,8 +31,6 @@ struct PlayerBackdrop: View {
             RadialGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.46)],
                            center: .center, startRadius: 150, endRadius: 460)
 
-            // 原来这里是一层 .ultraThinMaterial（全屏实时模糊）。
-            // 换成一层几乎无感的纯色，观感一样，但不再每帧做一次模糊。
             Color.white.opacity(0.015)
         }
         .ignoresSafeArea()
@@ -45,25 +43,23 @@ struct PlayerBackdrop: View {
 // 长度**逐帧来自真实音频频谱**（SpectrumAnalyzer 里离线算好的数据），
 // 不是正弦假波：低频在右侧冲起来、高频细碎地抖，跟着音乐走。
 //
-// ## 这一版为什么快
+// ## 技术路径
 //
-// 上一版"卡、不细滑"是三个原因叠在一起：
-//   1. **帧率上限 30fps**：`TimelineView(.animation(minimumInterval: 1/30))`。
-//      60Hz 屏幕上 30fps 就已经是"每两帧跳一次"，120Hz 上更明显。
-//   2. **每帧 72 次绘制调用**：72 根条各自 `context.stroke`，每根一次状态切换。
-//   3. **每帧重建一棵 SwiftUI 视图树**：圆盘渐变、高光、两道细纹、SF Symbol
-//      全部塞在 TimelineView 里，每帧都要重新布局 + 重新栅格化一遍。
-//      尤其是 SF Symbol 的矢量图标，每帧重画一次非常贵。
+// 前两版都是「SwiftUI 每帧重算 + Canvas 重画」：提到 60fps、72 次绘制调用合并成
+// 5 次、视图树收进一层 —— 依然卡。这条路本身就有天花板：
+// `TimelineView` 每帧要走一遍 SwiftUI 更新 → 求值 → Core Graphics 重栅格化，
+// 而主线程同一时刻还在处理播放进度回传、列表、滚动，一忙就掉帧。
 //
-// 现在：
-//   · 60fps（`1/60`），肉眼已经连续；
-//   · 72 根条按亮度分成 5 档，同档合并成一条 Path —— 每帧只剩 5 次 stroke；
-//   · 72 根条的朝向（sin/cos）在编译期算好存成常量，每帧不再做三角函数；
-//   · 圆盘渐变 / 高光 / 细纹 / 条**全部在一次 Canvas 绘制里完成**，
-//     不再经 SwiftUI 布局系统；
-//   · SF Symbol 挪到 Canvas 外面，是静态图层，一次栅格化后不再变。
-//   · 旋转仍然用**单调时钟**（只增不减），暂停时把角度结进 spinBase，
-//     恢复时不跳；频谱取帧用平滑时钟，只在真的跳播时重新锚定。
+// 现在换成**显卡画**：整块动效由一段片元着色器按像素算出来，
+// MTKView 自带 CADisplayLink，按屏幕刷新率（ProMotion 120Hz）驱动。
+// SwiftUI 完全不参与每帧 —— 每帧只填 82 个 float 的 uniform、编一次 draw call，
+// 主线程几乎没有工作量，所以不会因为别处忙而被拖慢。
+//
+// 频谱数据本身只有 21.5 帧/秒，所以相邻两帧 A、B 一起送进 GPU 按比例插值：
+// 数据仍是 21.5Hz，画面却是 120Hz，条形变化连续、没有台阶。
+//
+// 万一拿不到 Metal 管线（极少数设备/系统情况），自动退回下面那套 Canvas 实现，
+// 只是没那么快，但不会白屏。
 
 struct SpectrumDialView: View {
     @ObservedObject var spectrum: SpectrumAnalyzer
@@ -71,119 +67,108 @@ struct SpectrumDialView: View {
     var diameter: CGFloat
     var isPlaying: Bool
 
-    // 显示时钟（频谱取帧用）
-    @State private var clockDate = Date()
-    @State private var clockTime: TimeInterval = 0
-    /// 显示时钟的速率：正常时等于播放倍速，有小相位差时在 ±4% 内微调
-    @State private var clockRate: Double = 1
-
-    // 旋转时钟
-    @State private var spinDate = Date()
-    @State private var spinBase: Double = 0
-
-    /// 外圈角速度（度/秒）。慢一点才像"转"，快了像风扇
-    private let ringSpeed: Double = 5.5
-    /// 中间圆盘的角速度：比外圈更慢，两者不完全同步才有层次
-    private let diskSpeed: Double = 4.0
-
-    // 常量表：72 根条的方向向量。
-    // 原来每帧要算 72 次 sin/cos，现在只在类型加载时算一次。
-    private static let barCount = 72
-    private static let directions: [CGPoint] = (0..<72).map { index in
-        let angle = Double(index) / 72.0 * 2 * .pi - .pi / 2
-        return CGPoint(x: CGFloat(cos(angle)), y: CGFloat(sin(angle)))
-    }
+    /// 两条时钟（旋转 / 显示进度）。放在普通对象里，改它不会触发视图更新。
+    @State private var timeline = DialTimeline()
 
     private var coverRadius: CGFloat { diameter / 2 * 0.64 }
 
     var body: some View {
         ZStack {
-            // 圆盘的落地阴影：**静态**放在 TimelineView 外面。
-            // 放在里面每帧重算高斯模糊，是纯粹的浪费（而且必掉帧）。
+            // 圆盘的落地阴影：静态层，一次栅格化后不再变
             Circle()
                 .fill(Color.black.opacity(0.42))
                 .frame(width: coverRadius * 2, height: coverRadius * 2)
                 .blur(radius: 22)
                 .offset(y: 14)
 
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { context in
-                let spin = spinBase + max(context.date.timeIntervalSince(spinDate), 0) * ringSpeed
-                let shown = displayTime(at: context.date)
-
-                Canvas { canvas, size in
-                    paint(canvas, size: size,
-                          levels: spectrum.levels(at: shown),
-                          angle: spin,
-                          ready: spectrum.isReady,
-                          breath: shown)
-                }
+            if DialPipeline.isReady {
+                DialMetalRepresentable(timeline: timeline, analyzer: spectrum, isPlaying: isPlaying)
+                    .frame(width: diameter, height: diameter)
+                    .allowsHitTesting(false)
+            } else {
+                fallbackCanvas
             }
 
-            // 中间的波形图标：静态图层，不参与每帧重绘。
+            // 中间的波形图标：静态图层，不参与每帧重绘
             Image(systemName: "waveform")
                 .font(.system(size: coverRadius * 0.52, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(0.94))
         }
         .frame(width: diameter, height: diameter)
+        // 打开播放页时可能已经在播了：先把时钟锚到当前进度，
+        // 否则第一帧会从 0 秒开始取频谱（画面会"错位"一下）
+        .onAppear {
+            let now = CACurrentMediaTime()
+            timeline.restartSpin(at: now)
+            timeline.anchorClock(to: audio.currentTime,
+                                 rate: max(Double(audio.rate), 0.1), at: now)
+        }
         .onChange(of: audio.currentTime) { _, value in
             resync(to: value)
         }
         .onChange(of: isPlaying) { _, playing in
-            let now = Date()
+            let now = CACurrentMediaTime()
             if playing {
-                // 恢复播放：从冻结的角度接着转，时间从当前进度重新起算
-                spinDate = now
-                clockDate = now
-                clockTime = audio.currentTime
-                clockRate = Double(audio.rate)
+                // 恢复播放：从定格的角度接着转，进度从当前值重新起算
+                timeline.restartSpin(at: now)
+                timeline.anchorClock(to: audio.currentTime,
+                                     rate: max(Double(audio.rate), 0.1), at: now)
             } else {
                 // 暂停：把已转过的角度结进 spinBase，画面就停在这一格
-                spinBase += max(now.timeIntervalSince(spinDate), 0) * ringSpeed
-                spinDate = now
+                timeline.freezeSpin(at: now)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isPlaying ? "正在播放，频波动效" : "已暂停")
     }
 
-    // MARK: 显示时钟
+    // MARK: - 显示时钟校准
+    //
+    // 关键点：**不要每次都重新锚定**。`currentTime` 本身是 0.25 秒粒度的，
+    // 每次都硬对齐就会得到一个锯齿波（每秒 4 次的回退），那就是抖动。
+    // 这里只在"真跳播"（偏差 > 0.28 秒）时硬对齐，其余情况用调速慢慢追。
 
-    /// 画面当前显示的播放时刻（连续、单调）。
-    private func displayTime(at date: Date) -> TimeInterval {
-        // 暂停 / 拖进度时直接跟真实进度走：这时候没有"每帧推进"的需求，
-        // 也就不会有锯齿波
-        guard isPlaying else { return audio.currentTime }
-        return clockTime + max(date.timeIntervalSince(clockDate), 0) * clockRate
-    }
-
-    /// 收到真实进度时校准。
-    ///
-    /// 关键点：**不要每次都重新锚定**。`currentTime` 本身是 0.25 秒粒度的，
-    /// 每次都硬对齐就会得到一个锯齿波（每秒 4 次的回退），那就是抖动。
-    /// 这里只在"真跳播"（偏差 > 0.28 秒）时硬对齐，其余情况用调速慢慢追。
     private func resync(to value: TimeInterval) {
-        let now = Date()
-        let shown = clockTime + max(now.timeIntervalSince(clockDate), 0) * clockRate
+        let now = CACurrentMediaTime()
+        let shown = timeline.time(at: now)
         let error = value - shown
 
         guard abs(error) > 0.28 else {
-            // 相位差很小：不动锚点，只把速率调快/调慢一点点（最多 ±4%），
-            // 几秒钟内自然对齐，画面上完全看不出来
             let base = max(Double(audio.rate), 0.1)
-            clockRate = base + min(max(error / 1.2, -0.04), 0.04)
+            timeline.setRate(base + min(max(error / 1.2, -0.04), 0.04), at: now)
             return
         }
-
-        // 真跳播：重新锚定，并把速率复位
-        clockDate = now
-        clockTime = value
-        clockRate = Double(audio.rate)
+        timeline.anchorClock(to: value, rate: max(Double(audio.rate), 0.1), at: now)
     }
 
-    // MARK: 一次画完整块动效
+    // MARK: - 兜底：Canvas 60fps
+    //
+    // 只有拿不到 Metal 管线时才会走到这里，视觉与着色器那套保持一致。
 
-    /// 全部图元在一次 Canvas 里按顺序画完：
-    /// 圆盘渐变 → 左上高光 → 两道唱片细纹 → 外圈 72 根条。
+    private var fallbackCanvas: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { _ in
+            let now = CACurrentMediaTime()
+            let spin = timeline.angle(at: now)
+            let shown = timeline.time(at: now)
+
+            Canvas { canvas, size in
+                paint(canvas, size: size,
+                      levels: spectrum.levels(at: shown),
+                      angle: spin,
+                      ready: spectrum.isReady,
+                      breath: shown)
+            }
+        }
+    }
+
+    // 常量表：72 根条的方向向量（只在类型加载时算一次）
+    private static let barCount = 72
+    private static let directions: [CGPoint] = (0..<72).map { index in
+        let angle = Double(index) / 72.0 * 2 * .pi - .pi / 2
+        return CGPoint(x: CGFloat(cos(angle)), y: CGFloat(sin(angle)))
+    }
+
+    /// 全部图元一次画完：圆盘渐变 → 左上高光 → 两道细纹 → 72 根条（按亮度分 5 档合批）
     private func paint(_ ctx: GraphicsContext, size: CGSize,
                        levels: [Float], angle: Double, ready: Bool, breath: Double) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -195,8 +180,7 @@ struct SpectrumDialView: View {
                               width: discRadius * 2, height: discRadius * 2)
         let discPath = Path(ellipseIn: discRect)
 
-        // ① 圆盘：主色↔紫色的角向渐变，随角度慢慢转。
-        // 直接给 shading 一个起始角，不去改坐标系 —— 条的位置就不会被带着转。
+        // ① 圆盘：主色↔紫色的角向渐变，随角度慢慢转
         ctx.fill(discPath, with: .conicGradient(
             Gradient(colors: [Palette.primary, Palette.primary, Palette.purple, Palette.primary]),
             center: center,
@@ -205,8 +189,8 @@ struct SpectrumDialView: View {
         // ② 左上高光（只画在圆盘内，fill(path:) 自带裁剪）
         ctx.fill(discPath, with: .radialGradient(
             Gradient(colors: [Color.white.opacity(0.30), Color.white.opacity(0)]),
-            center: CGPoint(x: discRect.minX + discRadius * 0.30,
-                            y: discRect.minY + discRadius * 0.22),
+            center: CGPoint(x: discRect.minX + discRect.width * 0.30,
+                            y: discRect.minY + discRect.height * 0.22),
             startRadius: 0,
             endRadius: discRadius))
 
@@ -220,7 +204,7 @@ struct SpectrumDialView: View {
                                           width: ring2 * 2, height: ring2 * 2)),
                    with: .color(Color.white.opacity(0.09)), lineWidth: 1)
 
-        // ④ 外圈竖条：按亮度分 5 档合批，每帧只有 5 次 stroke
+        // ④ 外圈竖条
         let baseRadius = outer * 0.655
         let lineWidth = max(1.6, outer * 0.013)
         let bucketCount = 5
@@ -229,8 +213,6 @@ struct SpectrumDialView: View {
         var counts = [Int](repeating: 0, count: bucketCount)
 
         for index in 0..<Self.barCount {
-            // 频谱还没算完（开头一两秒）时给一圈轻微起伏的短条，
-            // 否则整圈只剩 0.042 的极短刺，看上去像"动效坏了"。
             let level: Float
             if ready {
                 level = self.level(at: index, levels: levels)

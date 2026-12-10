@@ -14,13 +14,17 @@ enum DockMetrics {
 //
 // 手指按下的一瞬间就给缩放 + 变淡，完全不依赖状态回传，
 // 所以"点了没反应/卡一下"的感觉不会出现在任何一个按钮上。
+//
+// 注意这里**没有 `.animation`**：按下、抬起都是瞬时切换。
+// 加上过渡动画反而会出事 —— 抬手那一拍正好也是"换字形"的时刻，
+// 一个动画事务会顺手把字形切换也插值掉，于是出现残影。
 
 struct InstantPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .transaction { $0.disablesAnimations = true }
     }
 }
 

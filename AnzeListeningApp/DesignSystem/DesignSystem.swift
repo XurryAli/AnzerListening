@@ -242,15 +242,28 @@ struct PlayPauseGlyph: View {
     var weight: Font.Weight = .semibold
     var color: Color = Palette.text
 
+    /// 两个字形用**完全相同**的固定画框：切换时 ZStack 的尺寸一点都不变，
+    /// 连布局都不需要重算 —— 也就没有任何可以被插值的属性。
+    private var box: CGFloat { size * 1.8 }
+
     var body: some View {
         ZStack {
-            Image(systemName: "play.fill").opacity(isPlaying ? 0 : 1)
-            Image(systemName: "pause.fill").opacity(isPlaying ? 1 : 0)
+            glyph("play.fill", visible: !isPlaying)
+            glyph("pause.fill", visible: isPlaying)
         }
-        .font(.system(size: size, weight: weight))
-        .foregroundStyle(color)
+        // disablesAnimations 会把这一支从任何外层动画里摘出来：
+        // 即便外面正好有一个动画事务（按钮按下态、系统附属槽的布局动画），
+        // 这里的 opacity 也是瞬时生效，绝不会出现两个字形同帧叠影。
         .transaction { $0.disablesAnimations = true }
         .accessibilityHidden(true)
+    }
+
+    private func glyph(_ name: String, visible: Bool) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size, weight: weight))
+            .foregroundStyle(color)
+            .frame(width: box, height: box)
+            .opacity(visible ? 1 : 0)
     }
 }
 

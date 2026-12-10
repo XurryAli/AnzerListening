@@ -393,10 +393,10 @@ struct PlayerView: View {
                 ZStack {
                     // 取消橙色圆底：中间的动效本身就是全场最亮的元素，
                     // 再垫一个实心橙圆就是两块光源在抢。纯白图标更干净。
+                    playGlyph
+                        .opacity(app.preparing ? 0 : 1)
                     if app.preparing {
                         ProgressView().tint(.white).scaleEffect(1.15)
-                    } else {
-                        playGlyph
                     }
                 }
                 .frame(width: 66, height: 66)

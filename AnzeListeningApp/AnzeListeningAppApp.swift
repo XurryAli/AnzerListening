@@ -13,6 +13,12 @@ struct AnzeListeningAppApp: App {
         UITabBar.appearance().unselectedItemTintColor = UIColor { trait in
             UIColor(hex: trait.userInterfaceStyle == .dark ? "B9C4D0" : "2C3E50")
         }
+
+        // 提前把播放页动效的 Metal 管线编译好（一次性，几十毫秒）。
+        // 不预热的话，点进播放页的那一下会明显顿一拍。
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = DialPipeline.state
+        }
     }
 
     var sharedModelContainer: ModelContainer = {
