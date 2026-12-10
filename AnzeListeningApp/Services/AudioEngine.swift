@@ -159,6 +159,8 @@ final class AudioEngine: ObservableObject {
         self.player = player
         currentURL = fileURL
         fileInfo = AudioFileInspector.summaryLine(for: fileURL)
+        // 频谱分析放后台线程跑，播放不等它
+        spectrum.load(url: fileURL)
 
         currentTrackTitle = title
         stallRecoveryCount = 0
@@ -328,6 +330,10 @@ final class AudioEngine: ObservableObject {
         completionSink?()
     }
 
+    /// 当前音频的频谱数据（离线 FFT，按播放进度取帧）。
+    /// 播放页的环形动效直接读它 —— 不侵入 AVPlayer 管线，也就不会影响后台播放。
+    let spectrum = SpectrumAnalyzer()
+
     // MARK: - 控制
 
     func pause() {
@@ -366,6 +372,7 @@ final class AudioEngine: ObservableObject {
     func stop() {
         teardown(keepStatus: false)
         cancelSleepTimer()
+        spectrum.reset()
         currentTrackTitle = ""
         errorMessage = ""
     }
