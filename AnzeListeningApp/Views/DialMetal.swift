@@ -76,6 +76,21 @@ struct DialLevels {
     static let empty = DialLevels(a: DialLevels.zero, b: DialLevels.zero, blend: 0, ready: false)
 }
 
+extension SpectrumAnalyzer {
+    /// 取相邻两帧 + 插值系数：GPU 在这两帧之间连续过渡，
+    /// 于是 21.5Hz 的数据也能画出 120Hz 的顺滑变化。
+    func dialLevels(at time: TimeInterval) -> DialLevels {
+        let frames = self.frames
+        guard !frames.isEmpty else { return DialLevels.empty }
+        let step = max(frameStep, 0.0001)
+        let position = max(time / step, 0)
+        let low = min(Int(position), frames.count - 1)
+        let high = min(low + 1, frames.count - 1)
+        let blend = Float(min(max(position - Double(low), 0), 1))
+        return DialLevels(a: frames[low], b: frames[high], blend: blend, ready: true)
+    }
+}
+
 // MARK: - 着色器
 //
 // 整块动效（圆盘角向渐变 + 高光 + 两道唱片细纹 + 72 根频谱条）全部在
@@ -361,7 +376,7 @@ final class DialMetalView: UIView {
         let now = CACurrentMediaTime()
         let shown = timeline.time(at: now)
         let sweep = timeline.angle(at: now) * .pi / 180
-        let levels = analyzer?.levels(at: shown) ?? DialLevels.empty
+        let levels = analyzer?.dialLevels(at: shown) ?? DialLevels.empty
 
         var u = [Float](repeating: 0, count: 82)
         let width = Float(ml.drawableSize.width)
