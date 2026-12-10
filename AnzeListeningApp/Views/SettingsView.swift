@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var gateQuestion = GateQuestion.make()
     @State private var showPlanEdit = false
     @State private var showDownloads = false
+    /// 键盘是否弹起：家长门要据此让位，别把「确认」挤到键盘/悬浮层后面
+    @State private var keyboardUp = false
 
     private var settings: Settings? { settingsQuery.first }
 
@@ -29,10 +31,30 @@ struct SettingsView: View {
             .appBackdrop()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            // 数字键盘没有回车键：给键盘上方加一个「完成」，
+            // 家长填完答案可以直接收键盘，不会卡在键盘上找不到出口
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { hideKeyboard() }
+                        .font(.system(size: 15, weight: .semibold))
+                }
+            }
             .navigationDestination(isPresented: $showPlanEdit) {
                 PlanEditView().environmentObject(app)
             }
             .navigationDestination(isPresented: $showDownloads) { downloadSheet }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardUp = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardUp = false
+            }
+    }
+
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
     }
 
     // MARK: 家长门
@@ -43,21 +65,26 @@ struct SettingsView: View {
 
     private var gateView: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 18) {
-                Spacer(minLength: 24)
+            VStack(spacing: keyboardUp ? 0 : 18) {
+                Spacer(minLength: keyboardUp ? 4 : 24)
 
-                ZStack {
-                    Circle().fill(Palette.primaryLight)
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(Palette.primary)
-                }
-                .frame(width: 88, height: 88)
+                // 键盘一弹起就把上面那组「锁 + 标题」收掉：
+                // 手机上的可视高度只剩三百来点，留着它题目卡就必然被顶掉一半，
+                // 「确认」按钮正是这样落到键盘/悬浮层下面的。
+                if !keyboardUp {
+                    ZStack {
+                        Circle().fill(Palette.primaryLight)
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 34, weight: .semibold))
+                            .foregroundStyle(Palette.primary)
+                    }
+                    .frame(width: 88, height: 88)
 
-                VStack(spacing: 6) {
-                    FitText(text: "家长专属区域", font: .system(size: 22, weight: .heavy), lines: 1)
-                    FitText(text: "算对这道题才能进入设置", font: .system(size: 13),
-                            color: Palette.textSub, lines: 1)
+                    VStack(spacing: 6) {
+                        FitText(text: "家长专属区域", font: .system(size: 22, weight: .heavy), lines: 1)
+                        FitText(text: "算对这道题才能进入设置", font: .system(size: 13),
+                                color: Palette.textSub, lines: 1)
+                    }
                 }
 
                 // 题目 + 输入框做成一张卡，比原来散在页面上清楚
@@ -95,20 +122,29 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .disabled(answer.isEmpty)
 
-                    FitText(text: "此题为家长验证，孩子无法完成",
-                            font: .system(size: 11), color: Palette.textSub, lines: 1)
+                    if !keyboardUp {
+                        FitText(text: "此题为家长验证，孩子无法完成",
+                                font: .system(size: 11), color: Palette.textSub, lines: 1)
+                    }
                 }
                 .padding(20)
                 .background(Palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 3)
 
-                Spacer(minLength: 24)
+                Spacer(minLength: keyboardUp ? 4 : 24)
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: 460)
             .frame(maxWidth: .infinity)
+            // 滚动探针：设置页也是「上滚收起悬浮层」的一员。
+            // 漏了这一处，进设置后滚页面悬浮层纹丝不动（家长看到的那个问题）。
+            .background(ScrollOffsetProbe(tab: .settings))
         }
+        .coordinateSpace(.named(ScrollOffsetProbe.space))
+        // 手指拖动即可收起键盘，不用去点空白处
+        .scrollDismissesKeyboard(.interactively)
+        .animation(.easeOut(duration: 0.2), value: keyboardUp)
     }
 
     private func submitGate() {
@@ -118,6 +154,8 @@ struct SettingsView: View {
             app.parentalGatePassed = true
             answer = ""
             gateError = false
+            // 先收键盘再切面板，避免切换动画和键盘收起互相拉扯
+            hideKeyboard()
             return
         }
         gateError = true
@@ -190,7 +228,11 @@ struct SettingsView: View {
             .padding(20)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
+            // 同一个探针：设置面板上滚时，播放条 + Tab 栏一起收成一行
+            .background(ScrollOffsetProbe(tab: .settings))
         }
+        .coordinateSpace(.named(ScrollOffsetProbe.space))
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {

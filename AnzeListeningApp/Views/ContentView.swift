@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 根容器：三个 Tab 页面 + 底部悬浮层（播放条 / Tab 栏）。
 ///
@@ -14,6 +15,8 @@ struct ContentView: View {
     @State private var containerWidth: CGFloat = 390
     /// 已经打开过的 Tab。没点过的页面不创建 —— 启动时不该跑去请求网盘列表
     @State private var visited: Set<Int> = [AppState.Tab.home.rawValue]
+    /// 键盘是否弹起
+    @State private var keyboardUp = false
 
     private var showMini: Bool { app.currentTrackID != nil }
     private var compact: Bool { showMini && app.dockCompact }
@@ -22,9 +25,11 @@ struct ContentView: View {
         let available = containerWidth - DockMetrics.sideInset * 2
         return min(max(available, 200), DockMetrics.maxWidth)
     }
-    /// 内容需要预留的底部高度，必须与悬浮层实际高度一致
+    /// 内容需要预留的底部高度，必须与悬浮层实际高度一致。
+    /// 键盘弹起时键盘本身就挡住了底部，再留这 138pt 只会把内容往上顶 ——
+    /// 家长门那道题的「确认」按钮就是这样被挤出可视区的，所以这时按 0 算。
     private var reserve: CGFloat {
-        DockMetrics.reserve(compact: compact, showMini: showMini)
+        keyboardUp ? 0 : DockMetrics.reserve(compact: compact, showMini: showMini)
     }
 
     var body: some View {
@@ -43,8 +48,21 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             BottomDock(audio: app.audio, width: dockWidth)
                 .padding(.bottom, DockMetrics.bottomInset)
+                // 键盘弹起时整条悬浮层淡出：
+                // 一是别挡输入框和确认按钮，二是和系统 Tab 栏被键盘顶走的观感一致。
+                // 用 opacity 而不是 if 移除，是为了键盘收回去时能原样淡回来，
+                // 不重建视图（重建会让播放条重新走一遍入场，看着像闪）。
+                .opacity(keyboardUp ? 0 : 1)
+                .allowsHitTesting(!keyboardUp)
+                .animation(.easeOut(duration: 0.18), value: keyboardUp)
         }
         .overlay(alignment: .bottom) { toast }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardUp = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardUp = false
+        }
         .onChange(of: app.selectedTab) { _, tab in
             visited.insert(tab.rawValue)
             // 换了页面就回到展开态：新页面可能本来就停在顶部，

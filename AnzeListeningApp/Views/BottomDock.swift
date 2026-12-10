@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 底部悬浮层尺寸
 //
@@ -43,20 +44,54 @@ extension AppState.Tab {
         case .settings: return "person.crop.circle.fill"
         }
     }
+
+    /// 未选中时的线性图标：和系统 Tab 栏一致（未选中描边、选中实心），
+    /// 这样即使去掉选中底色，也能一眼看出当前在哪一页。
+    var dockSymbolIdle: String {
+        switch self {
+        case .home: return "house"
+        case .resource: return "folder"
+        case .settings: return "person.crop.circle"
+        }
+    }
 }
 
 // MARK: - 毛玻璃底
 //
-// 和系统 Tab 栏同一套语言：系统材质（深浅色自动跟随）+ 极淡主题色 + 极细描边。
-// 不写死任何颜色值，深色模式下不需要单独处理。
+// 要的是「iOS 原生的毛玻璃」，所以不再自己用 SwiftUI Material 叠颜色：
+// 直接铺一层 UIKit 的 `UIVisualEffectView` + `systemChromeMaterial` ——
+// 这正是系统 Tab 栏 / 导航栏本身那一档材质，取样半径、透明度、
+// 浅色深色全都由系统决定，和原生 Tab 栏视觉同源，也自动跟随后台内容变化。
+// 上面只留一圈极细的高光边勾出胶囊轮廓（原生 Tab 栏也有这道边）。
+
+struct ChromeBlur: UIViewRepresentable {
+    var style: UIBlurEffect.Style = .systemChromeMaterial
+    /// 圆角直接切在 UIView 的 layer 上：模糊层自己带着圆角裁切，
+    /// 比在 SwiftUI 外面套 clipShape 更干净（不会出现切边处的取样毛刺）。
+    var cornerRadius: CGFloat = DockMetrics.barHeight / 2
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: style))
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.layer.cornerRadius = cornerRadius
+        view.layer.cornerCurve = .continuous
+        view.clipsToBounds = true
+        return view
+    }
+
+    func updateUIView(_ view: UIVisualEffectView, context: Context) {
+        view.effect = UIBlurEffect(style: style)
+    }
+}
 
 struct DockGlass: View {
     var body: some View {
-        ZStack {
-            Capsule().fill(.ultraThinMaterial)
-            Capsule().fill(Palette.surface.opacity(0.18))
-        }
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+        ChromeBlur()
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.7))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.05), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.07), radius: 10, x: 0, y: 3)
     }
 }
 
@@ -110,21 +145,24 @@ struct DockTabBar: View {
     }
 
     // MARK: 收起态：一个圆
+    //
+    // 不再用浅橙底色：收起后就是一枚干净的系统玻璃圆钮，
+    // 只有当前页面的图标（主题橙）浮在毛玻璃上。
 
     private var collapsedBadge: some View {
-        ZStack {
-            Capsule()
-                .fill(Palette.primaryLight)
-                .padding(3)
-            Image(systemName: app.selectedTab.dockSymbol)
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(Palette.primaryDark)
-        }
-        .frame(width: DockMetrics.barHeight, height: DockMetrics.barHeight)
-        .contentShape(Circle())
+        Image(systemName: app.selectedTab.dockSymbol)
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(Palette.primary)
+            .frame(width: DockMetrics.barHeight, height: DockMetrics.barHeight)
+            .contentShape(Circle())
     }
 
     // MARK: 展开态：三个带文字的项
+    //
+    // 参考 Apple「播客」的原生 Tab 栏：
+    // · 没有选中色块（原生 Tab 栏从不给选中项铺底）；
+    // · 未选中 = 线性图标 + 近黑文字，选中 = 实心图标 + 主题橙；
+    // · 图标位置固定（两套符号同宽），切换时只有形状变化，不会左右抖。
 
     private func item(_ tab: AppState.Tab) -> some View {
         let selected = app.selectedTab == tab
@@ -132,25 +170,20 @@ struct DockTabBar: View {
             app.selectedTab = tab
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: tab.dockSymbol)
-                    .font(.system(size: 17, weight: .semibold))
+                Image(systemName: selected ? tab.dockSymbol : tab.dockSymbolIdle)
+                    .font(.system(size: 19, weight: selected ? .semibold : .regular))
+                    .frame(height: 22)
                 FitText(text: tab.dockTitle,
-                        font: .system(size: 10, weight: selected ? .bold : .medium),
-                        color: selected ? Palette.primaryDark : Palette.textSub,
+                        font: .system(size: 10, weight: selected ? .semibold : .medium),
+                        color: selected ? Palette.primary : Palette.text,
                         lines: 1)
             }
-            .foregroundStyle(selected ? Palette.primaryDark : Palette.textSub)
             .frame(maxWidth: .infinity)
             .frame(height: DockMetrics.barHeight - 12)
-            .background {
-                if selected {
-                    Capsule().fill(Palette.primaryLight)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(InstantPressStyle())
-        .animation(.easeOut(duration: 0.18), value: selected)
+        .animation(.easeOut(duration: 0.16), value: selected)
     }
 }
 
